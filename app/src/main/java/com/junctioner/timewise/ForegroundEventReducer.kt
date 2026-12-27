@@ -8,6 +8,8 @@ package com.junctioner.timewise
  * an old window must never move the inferred foreground state backwards.
  * Background events for a different app are also ignored, which handles delayed
  * PAUSED events from the previous activity during app switches.
+ * Events emitted by the probe application itself are excluded so opening the
+ * diagnostic screen never overwrites the inferred third-party foreground app.
  */
 enum class ProbeEventKind {
     ACTIVITY_RESUMED,
@@ -34,13 +36,18 @@ data class ForegroundState(
 )
 
 object ForegroundEventReducer {
-    fun reduce(initial: ForegroundState, events: List<ProbeEvent>): ForegroundState {
+    fun reduce(
+        initial: ForegroundState,
+        events: List<ProbeEvent>,
+        ownPackageName: String? = null
+    ): ForegroundState {
         // Exclude the already-consumed boundary as well as older events. This
         // makes replay idempotent even when two system events share a timestamp.
         // Filtering happens before folding so distinct same-millisecond events
         // inside this batch still retain their original chronological order.
         val newEvents = events
             .filter { it.timestamp > initial.eventTimeMillis }
+            .filter { ownPackageName == null || it.packageName != ownPackageName }
             .sortedBy { it.timestamp }
 
         return newEvents.fold(initial) { state, event ->

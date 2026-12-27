@@ -68,12 +68,16 @@ class UsageStatsProbe(private val context: Context) {
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
                 val type = event.eventType
+                val packageName = event.packageName
                 eventCount++
-                rawPackageName = event.packageName
+                // Ignore the probe's own lifecycle events so opening this screen
+                // neither overwrites the inferred app nor pollutes raw diagnostics.
+                if (packageName == context.packageName) continue
+                rawPackageName = packageName
                 rawType = describeEventType(type)
                 rawTime = event.timeStamp
                 probeEvents += ProbeEvent(
-                    packageName = event.packageName,
+                    packageName = packageName,
                     kind = mapEventKind(type),
                     timestamp = event.timeStamp
                 )
@@ -82,7 +86,8 @@ class UsageStatsProbe(private val context: Context) {
 
         val reduced = ForegroundEventReducer.reduce(
             ForegroundState(foregroundPackage, latestType, latestTime),
-            probeEvents
+            probeEvents,
+            context.packageName
         )
         foregroundPackage = reduced.packageName
         latestType = reduced.eventType

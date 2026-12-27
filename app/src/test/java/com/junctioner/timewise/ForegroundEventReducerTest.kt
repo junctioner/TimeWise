@@ -124,4 +124,46 @@ class ForegroundEventReducerTest {
         assertEquals("ACTIVITY_PAUSED", result.eventType)
         assertEquals(200L, result.eventTimeMillis)
     }
+
+    @Test
+    fun ownPackageResumeDoesNotOverwriteThirdPartyForeground() {
+        val own = "com.junctioner.timewise"
+        val result = ForegroundEventReducer.reduce(
+            ForegroundState("app.a", "ACTIVITY_RESUMED", 100),
+            listOf(
+                ProbeEvent(own, ProbeEventKind.ACTIVITY_RESUMED, 200),
+                ProbeEvent("app.b", ProbeEventKind.ACTIVITY_RESUMED, 300)
+            ),
+            own
+        )
+
+        assertEquals("app.b", result.packageName)
+        assertEquals(300L, result.eventTimeMillis)
+    }
+
+    @Test
+    fun ownPackageResumeAloneKeepsPreviousThirdPartyForeground() {
+        val own = "com.junctioner.timewise"
+        val initial = ForegroundState("app.a", "ACTIVITY_RESUMED", 100)
+        val result = ForegroundEventReducer.reduce(
+            initial,
+            listOf(ProbeEvent(own, ProbeEventKind.ACTIVITY_RESUMED, 200)),
+            own
+        )
+
+        assertEquals(initial, result)
+    }
+
+    @Test
+    fun ownPackagePauseDoesNotClearThirdPartyForeground() {
+        val own = "com.junctioner.timewise"
+        val initial = ForegroundState("app.a", "ACTIVITY_RESUMED", 100)
+        val result = ForegroundEventReducer.reduce(
+            initial,
+            listOf(ProbeEvent(own, ProbeEventKind.ACTIVITY_PAUSED, 200)),
+            own
+        )
+
+        assertEquals(initial, result)
+    }
 }
