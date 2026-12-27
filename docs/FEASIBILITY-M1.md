@@ -86,3 +86,11 @@
 - Usage Access：https://developer.android.com/reference/android/app/AppOpsManager#OPSTR_GET_USAGE_STATS
 - Package visibility：https://developer.android.com/training/package-visibility
 - Foreground service restrictions：https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start
+
+
+## 9. M1 探针查询与状态生命周期修正
+
+- 轮询查询采用 2 分钟重叠窗口，避免仅从上次查询时间之后读取而永久漏掉短暂延迟写入的事件；重叠区间按时间顺序重放。
+- 锁屏/息屏期间仍查询 UsageEvents 并推进查询游标，随后强制将前台状态置空，避免跳过锁屏区间内的系统事件；此时不暴露任何前台应用。
+- Compose 识别结果状态不再因应用列表/权限刷新键变化而重建，避免轮询协程继续更新已经脱离界面的旧状态对象。
+- 这些改动属于探针诊断可靠性修正，不代表华为设备上的 OEM 事件完整性已经实测通过。UsageEvents 延迟超过重叠窗口、分屏和多窗口等情况仍需设备验证。
