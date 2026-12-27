@@ -78,7 +78,7 @@ try {
         if (-not (Test-Path $GradleBat)) {
             Invoke-Checked -FilePath "powershell.exe" -Arguments @(
                 "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-                "Invoke-WebRequest -Uri 'https://services.gradle.org/distributions/gradle-8.9-bin.zip' -OutFile '$ZipPath'; Expand-Archive -LiteralPath '$ZipPath' -DestinationPath '$GradleHome' -Force"
+                "Invoke-WebRequest -Uri 'https://mirrors.cloud.tencent.com/gradle/gradle-8.9-bin.zip' -OutFile '$ZipPath'; Expand-Archive -LiteralPath '$ZipPath' -DestinationPath '$GradleHome' -Force"
             ) -Step "下载并解压 Gradle 8.9"
         }
 
