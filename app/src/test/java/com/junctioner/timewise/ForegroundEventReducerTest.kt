@@ -73,6 +73,32 @@ class ForegroundEventReducerTest {
     }
 
     @Test
+    fun replayingOverlappingOlderEventsDoesNotRegressCurrentState() {
+        val current = ForegroundState("app.b", "ACTIVITY_RESUMED", 500)
+        val result = ForegroundEventReducer.reduce(
+            current,
+            listOf(
+                ProbeEvent("app.a", ProbeEventKind.ACTIVITY_RESUMED, 200),
+                ProbeEvent("app.a", ProbeEventKind.ACTIVITY_PAUSED, 300),
+                ProbeEvent("app.b", ProbeEventKind.ACTIVITY_RESUMED, 400)
+            )
+        )
+
+        assertEquals(current, result)
+    }
+
+    @Test
+    fun eventOlderThanCurrentTransitionCannotClearForeground() {
+        val result = ForegroundEventReducer.reduce(
+            ForegroundState("app.b", "ACTIVITY_RESUMED", 500),
+            listOf(ProbeEvent("app.b", ProbeEventKind.ACTIVITY_PAUSED, 450))
+        )
+
+        assertEquals("app.b", result.packageName)
+        assertEquals(500L, result.eventTimeMillis)
+    }
+
+    @Test
     fun eventsAreAppliedChronologicallyEvenIfInputIsUnordered() {
         val result = ForegroundEventReducer.reduce(
             ForegroundState(),
