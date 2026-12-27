@@ -86,7 +86,7 @@ try {
             throw "Gradle 8.9 下载或解压失败，未找到：$GradleBat"
         }
 
-        Invoke-Checked -FilePath $GradleBat -Arguments @("wrapper", "--gradle-version", "8.9") -Step "生成 Gradle Wrapper"
+        Invoke-Checked -FilePath $GradleBat -Arguments @("wrapper", "--gradle-version", "8.9", "--gradle-distribution-url", "https://mirrors.cloud.tencent.com/gradle/gradle-8.9-bin.zip") -Step "生成 Gradle Wrapper"
     }
 
     # 构建 Debug APK。
