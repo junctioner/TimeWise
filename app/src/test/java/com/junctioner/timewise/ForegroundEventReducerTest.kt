@@ -88,6 +88,17 @@ class ForegroundEventReducerTest {
     }
 
     @Test
+    fun replayedEventAtCurrentTimestampCannotChangeState() {
+        val current = ForegroundState("app.b", "ACTIVITY_RESUMED", 500)
+        val result = ForegroundEventReducer.reduce(
+            current,
+            listOf(ProbeEvent("app.b", ProbeEventKind.ACTIVITY_PAUSED, 500))
+        )
+
+        assertEquals(current, result)
+    }
+
+    @Test
     fun eventOlderThanCurrentTransitionCannotClearForeground() {
         val result = ForegroundEventReducer.reduce(
             ForegroundState("app.b", "ACTIVITY_RESUMED", 500),
