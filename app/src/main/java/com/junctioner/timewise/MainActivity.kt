@@ -60,9 +60,8 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
         Button(onClick = onRefresh) { Text("刷新状态与应用列表") }
         Text("识别状态：${result.status}")
         Text("最近识别的包名：${result.packageName ?: "暂无"}")
-        Text("事件类型：${result.eventType}")
-        Text("状态机事件：${result.eventType}")
-        Text("状态机事件时间：${result.eventTimeMillis}")
+        Text("最近一次状态转换：${result.eventType}")
+        Text("状态转换时间：${result.eventTimeMillis}")
         Divider()
         Text("最近一条原始事件包名：${result.rawEventPackageName ?: "暂无"}")
         Text("最近一条原始事件类型：${result.rawEventType}")
