@@ -35,13 +35,16 @@ data class ForegroundState(
 
 object ForegroundEventReducer {
     fun reduce(initial: ForegroundState, events: List<ProbeEvent>): ForegroundState {
-        return events.sortedBy { it.timestamp }.fold(initial) { state, event ->
-            // The query window intentionally overlaps the previous poll. Its
-            // already-applied historical events must not overwrite newer state.
-            if (event.timestamp < state.eventTimeMillis) {
-                state
-            } else {
-                when (event.kind) {
+        // Exclude the already-consumed boundary as well as older events. This
+        // makes replay idempotent even when two system events share a timestamp.
+        // Filtering happens before folding so distinct same-millisecond events
+        // inside this batch still retain their original chronological order.
+        val newEvents = events
+            .filter { it.timestamp > initial.eventTimeMillis }
+            .sortedBy { it.timestamp }
+
+        return newEvents.fold(initial) { state, event ->
+            when (event.kind) {
                     ProbeEventKind.ACTIVITY_RESUMED,
                     ProbeEventKind.MOVE_TO_FOREGROUND -> {
                         val packageName = event.packageName
@@ -62,8 +65,7 @@ object ForegroundEventReducer {
                     ProbeEventKind.KEYGUARD_HIDDEN ->
                         ForegroundState(null, event.kind.name, event.timestamp)
 
-                    ProbeEventKind.OTHER -> state
-                }
+                ProbeEventKind.OTHER -> state
             }
         }
     }
