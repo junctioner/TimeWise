@@ -12,7 +12,11 @@ data class ForegroundResult(
     val status: String,
     val packageName: String?,
     val eventType: String,
-    val eventTimeMillis: Long
+    val eventTimeMillis: Long,
+    val rawEventPackageName: String? = null,
+    val rawEventType: String = "NO_EVENT",
+    val rawEventTimeMillis: Long = 0L,
+    val eventsRead: Int = 0
 ) {
     companion object {
         fun unavailable(reason: String) = ForegroundResult(reason, null, "UNKNOWN", 0L)
@@ -55,10 +59,18 @@ class UsageStatsProbe(private val context: Context) {
         val begin = if (lastQueryTime == 0L) now - 24L * 60L * 60L * 1000L else lastQueryTime + 1L
         val events = manager.queryEvents(begin, now)
         val event = UsageEvents.Event()
+        var rawPackageName: String? = null
+        var rawType = "NO_EVENT"
+        var rawTime = 0L
+        var eventCount = 0
         if (events != null) {
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
                 val type = event.eventType
+                eventCount++
+                rawPackageName = event.packageName
+                rawType = describeEventType(type)
+                rawTime = event.timeStamp
                 if (type == UsageEvents.Event.SCREEN_NON_INTERACTIVE ||
                     (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && type == UsageEvents.Event.KEYGUARD_SHOWN)) {
                     foregroundPackage = null
@@ -95,9 +107,37 @@ class UsageStatsProbe(private val context: Context) {
         lastQueryTime = now
 
         return if (foregroundPackage.isNullOrBlank()) {
-            ForegroundResult("无法确认前台应用（UNKNOWN）", null, latestType, latestTime)
+            ForegroundResult(
+                "无法确认前台应用（UNKNOWN）", null, latestType, latestTime,
+                rawPackageName, rawType, rawTime, eventCount
+            )
         } else {
-            ForegroundResult("根据最近使用事件推断", foregroundPackage, latestType, latestTime)
+            ForegroundResult(
+                "根据最近使用事件推断", foregroundPackage, latestType, latestTime,
+                rawPackageName, rawType, rawTime, eventCount
+            )
+        }
+    }
+
+    private fun describeEventType(type: Int): String = when (type) {
+        UsageEvents.Event.MOVE_TO_FOREGROUND -> "MOVE_TO_FOREGROUND"
+        UsageEvents.Event.MOVE_TO_BACKGROUND -> "MOVE_TO_BACKGROUND"
+        UsageEvents.Event.SCREEN_INTERACTIVE -> "SCREEN_INTERACTIVE"
+        UsageEvents.Event.SCREEN_NON_INTERACTIVE -> "SCREEN_NON_INTERACTIVE"
+        else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            when (type) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> "ACTIVITY_RESUMED"
+                UsageEvents.Event.ACTIVITY_PAUSED -> "ACTIVITY_PAUSED"
+                else -> "EVENT_$type"
+            }
+        } else {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                when (type) {
+                    UsageEvents.Event.KEYGUARD_SHOWN -> "KEYGUARD_SHOWN"
+                    UsageEvents.Event.KEYGUARD_HIDDEN -> "KEYGUARD_HIDDEN"
+                    else -> "EVENT_$type"
+                }
+            } else "EVENT_$type"
         }
     }
 
