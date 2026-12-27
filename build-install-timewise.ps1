@@ -96,8 +96,17 @@ try {
         throw "缺少 TimeWise 固定签名密钥：$DebugKeystore。请从安全备份恢复，禁止自动生成新密钥。"
     }
 
-    $KeytoolOutput = & keytool -list -v -keystore $DebugKeystore -storepass android -alias androiddebugkey 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0) { throw "无法读取 TimeWise 固定签名密钥。请检查密钥文件和密码。" }
+    # Windows PowerShell 在 Stop 模式下可能把原生命令 stderr 转成终止错误；
+    # 临时使用 Continue 收集 keytool 完整输出，再依据退出代码判断结果。
+    $PreviousErrorActionPreference = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $KeytoolLines = @(& keytool -list -v -keystore $DebugKeystore -storepass android -alias androiddebugkey 2>&1)
+    $KeytoolExitCode = $LASTEXITCODE
+    $ErrorActionPreference = $PreviousErrorActionPreference
+    $KeytoolOutput = ($KeytoolLines | ForEach-Object { "$_" }) -join "`n"
+    if ($KeytoolExitCode -ne 0) {
+        throw "读取 TimeWise 固定签名密钥失败（keytool 退出代码：$KeytoolExitCode）。输出：$KeytoolOutput"
+    }
     $KeyShaMatch = [regex]::Match($KeytoolOutput, '(?im)^\s*SHA256:\s*([0-9A-F:]+)\s*$')
     if (-not $KeyShaMatch.Success) { throw "无法从 debug.keystore 读取 SHA-256 指纹。" }
     $KeySha256 = ($KeyShaMatch.Groups[1].Value -replace ":", "").ToLowerInvariant()
@@ -125,8 +134,15 @@ try {
         throw "构建命令结束但未找到 APK：$ApkPath"
     }
 
-    $ApkSignatureOutput = & $ApkSigner verify --print-certs $ApkPath 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0) { throw "APK 签名验证失败：$ApkSignatureOutput" }
+    $PreviousErrorActionPreference = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $ApkSignatureLines = @(& $ApkSigner verify --print-certs $ApkPath 2>&1)
+    $ApkSignerExitCode = $LASTEXITCODE
+    $ErrorActionPreference = $PreviousErrorActionPreference
+    $ApkSignatureOutput = ($ApkSignatureLines | ForEach-Object { "$_" }) -join "`n"
+    if ($ApkSignerExitCode -ne 0) {
+        throw "APK 签名验证失败（apksigner 退出代码：$ApkSignerExitCode）。输出：$ApkSignatureOutput"
+    }
     $ApkShaMatch = [regex]::Match($ApkSignatureOutput, '(?im)certificate SHA-256 digest:\s*([0-9a-f]+)')
     if (-not $ApkShaMatch.Success) { throw "无法读取构建 APK 的签名 SHA-256。" }
     $ApkSha256 = $ApkShaMatch.Groups[1].Value.ToLowerInvariant()
@@ -175,5 +191,11 @@ try {
 }
 catch {
     Write-Host "`n执行失败：$($_.Exception.Message)" -ForegroundColor Red
+    if ($_.InvocationInfo -and $_.InvocationInfo.PositionMessage) {
+        Write-Host $_.InvocationInfo.PositionMessage -ForegroundColor DarkYellow
+    }
+    if ($_.ScriptStackTrace) {
+        Write-Host "调用堆栈：$($_.ScriptStackTrace)" -ForegroundColor DarkYellow
+    }
     exit 1
 }
