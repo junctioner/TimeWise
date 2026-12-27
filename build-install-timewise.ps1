@@ -91,14 +91,34 @@ try {
 
     # 固定 TimeWise Debug 签名：缺少密钥或指纹变化时立即停止，禁止静默生成新密钥。
     $ExpectedSigningSha256 = "48750fc2848adf1e7d89adf720e69d3ab65109291ae5b4aec4b030d583f40f54"
-    $DebugKeystore = Join-Path $env:USERPROFILE ".android\\debug.keystore"
+    $DebugKeystore = Join-Path $env:USERPROFILE ".android\debug.keystore"
     if (-not (Test-Path $DebugKeystore)) {
         throw "缺少 TimeWise 固定签名密钥：$DebugKeystore。请从安全备份恢复，禁止自动生成新密钥。"
     }
 
     $KeytoolOutput = & keytool -list -v -keystore $DebugKeystore -storepass android -alias androiddebugkey 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) { throw "无法读取 TimeWise 固定签名密钥。请检查密钥文件和密码。" }
-    $KeyShaMatch = [regex]::Match($KeytoolOutput, '(?im)^\\s*SHA256:\\s*([0-9A-F:]+)\\s*    Invoke-Checked -FilePath $Wrapper -Arguments @("assembleDebug") -Step "构建 Debug APK"
+    $KeyShaMatch = [regex]::Match($KeytoolOutput, '(?im)^\s*SHA256:\s*([0-9A-F:]+)\s*$')
+    if (-not $KeyShaMatch.Success) { throw "无法从 debug.keystore 读取 SHA-256 指纹。" }
+    $KeySha256 = ($KeyShaMatch.Groups[1].Value -replace ":", "").ToLowerInvariant()
+    if ($KeySha256 -ne $ExpectedSigningSha256) {
+        throw "TimeWise 签名密钥指纹不匹配。期望：$ExpectedSigningSha256；实际：$KeySha256。停止构建，避免产生错误签名 APK。"
+    }
+
+    # 定位 Android SDK 中的 apksigner，用于构建后再次核验 APK 签名。
+    $SdkRoots = @($env:ANDROID_SDK_ROOT, $env:ANDROID_HOME, "D:\DevData\Android\Sdk") |
+        Where-Object { $_ -and (Test-Path $_) } |
+        Select-Object -Unique
+    $ApkSigner = $null
+    foreach ($SdkRoot in $SdkRoots) {
+        $Candidate = Get-ChildItem (Join-Path $SdkRoot "build-tools") -Filter "apksigner.bat" -File -Recurse -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+        if ($Candidate) { $ApkSigner = $Candidate; break }
+    }
+    if (-not $ApkSigner) { throw "未找到 Android SDK Build Tools 中的 apksigner.bat，无法核验 APK 签名。" }
+
+    Invoke-Checked -FilePath $Wrapper -Arguments @("assembleDebug") -Step "构建 Debug APK"
 
     $ApkPath = Join-Path $RepoRoot "app\build\outputs\apk\debug\app-debug.apk"
     if (-not (Test-Path $ApkPath)) {
@@ -107,7 +127,7 @@ try {
 
     $ApkSignatureOutput = & $ApkSigner verify --print-certs $ApkPath 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) { throw "APK 签名验证失败：$ApkSignatureOutput" }
-    $ApkShaMatch = [regex]::Match($ApkSignatureOutput, '(?im)certificate SHA-256 digest:\\s*([0-9a-f]+)')
+    $ApkShaMatch = [regex]::Match($ApkSignatureOutput, '(?im)certificate SHA-256 digest:\s*([0-9a-f]+)')
     if (-not $ApkShaMatch.Success) { throw "无法读取构建 APK 的签名 SHA-256。" }
     $ApkSha256 = $ApkShaMatch.Groups[1].Value.ToLowerInvariant()
     if ($ApkSha256 -ne $ExpectedSigningSha256) {
