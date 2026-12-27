@@ -1,6 +1,6 @@
 ﻿[CmdletBinding()]
 param(
-    [string]$Branch = "feature/m1-usagestats-probe",
+    [string]$Branch = "main",
     [string]$Serial
 )
 

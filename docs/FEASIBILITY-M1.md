@@ -1,6 +1,6 @@
 # TimeWise V1.0 — 技术可行性核查与 M1 验证计划
 
-> 状态：桌面资料核查完成；UsageStatsManager 设备实测尚未完成。
+> 状态：PCT-AL10（Android 10 / API 29）已完成可执行项真机实测；M1 关键验证**未通过**（探针自身前台事件覆盖识别状态），详见第 10 节。
 > 范围：只核查 PRD 已确认的核心能力；前台识别技术路线已按用户确认改为 UsageStatsManager。
 
 ## 1. 初步结论
@@ -94,3 +94,40 @@
 - 锁屏/息屏期间仍查询 UsageEvents 并推进查询游标，随后强制将前台状态置空，避免跳过锁屏区间内的系统事件；此时不暴露任何前台应用。
 - Compose 识别结果状态不再因应用列表/权限刷新键变化而重建，避免轮询协程继续更新已经脱离界面的旧状态对象。
 - 这些改动属于探针诊断可靠性修正，不代表华为设备上的 OEM 事件完整性已经实测通过。UsageEvents 延迟超过重叠窗口、分屏和多窗口等情况仍需设备验证。
+
+## 10. 真机实测记录（2026-12-28）
+
+### 10.1 环境与基线
+
+- 设备：PCT-AL10（华为），Android 10 / API 29，`GET_USAGE_STATS: allow`。
+- 应用：`com.junctioner.timewise` 0.1.0-m1，分支 `fix/m1-usageevents-cursor-overlap`（ae70317）构建产物 `app-debug.apk`（2026-12-27 23:12）。
+- 本地单测：`:app:testDebugUnitTest` 9 tests / 0 failures / 0 errors。
+- 证据来源：探针界面 `uiautomator dump` 文本、`dumpsys usagestats` 的 `Last 24 hour events` 事件段、`dumpsys input_method`、`appops get`。仅读取系统事件与自身界面，未读取其他应用 UI、文字或通知。
+
+### 10.2 逐项结果
+
+| 清单项 | 重复次数 | 实测结果 | 判定 |
+|---|---|---|---|
+| 授权撤销与恢复 | 10 轮 | 撤销后每轮均显示「未授权使用情况访问 / 包名暂无 / UNKNOWN / 0 事件」；恢复后 10/10 显示「已授权 / ACTIVITY_RESUMED / com.junctioner.timewise」；最终 `GET_USAGE_STATS: allow` | 通过 |
+| 两个普通应用反复切换（com.baidu.searchbox ↔ com.quark.browser） | 10 轮 | 系统事件顺序可重复解释：A 的 PAUSED/STOPPED 与 B 的 RESUMED 按时间到达，10 轮中 B 最终 RESUMED 均为 `com.quark.browser`；探针原始事件字段与系统日志一致（末条为 `EVENT_23` = `ACTIVITY_STOPPED`，reducer 正确忽略） | 系统事件通过；**探针识别结果不通过**（见 10.3） |
+| 返回桌面 / 打开系统设置 | 10 轮 | 每轮依次产生 `com.quark.browser` → `com.huawei.android.launcher` → `com.android.settings` 的 `ACTIVITY_RESUMED`，顺序与时间戳一致 | 系统事件通过；探针识别结果不通过 |
+| 展开通知栏 / 快捷设置 | 10 轮 | 通知栏面板展开（「没有通知」），10/10 期间无新增 `ACTIVITY_RESUMED`/`ACTIVITY_PAUSED`/屏幕/锁屏事件，最后前台事件仍停留在 `com.android.settings`；快捷设置面板未通过 UI 文本确认独立展开 | 事件边界已记录；快捷设置独立展开待验证 |
+| 输入法显示 | 10 轮 | `mInputShown=true→false` 10/10；期间无新增前台/屏幕/锁屏事件，前台事件仍停留在 `com.baidu.searchbox` | 事件边界已记录 |
+| 进程回收后重新打开探针 | 20+ 次 | 每轮采样前 `am force-stop` 后重新启动，权限状态与事件读取均正常恢复 | 通过 |
+| 锁屏、息屏、亮屏、解锁 | 0 | 设备存在锁屏密码，触发熄屏/锁屏会导致设备锁死且无法由 adb 自动解锁，本轮未执行 | 待验证（需用户解锁配合） |
+| 系统权限弹窗 | 0 | 未找到可稳定触发的运行时权限弹窗场景 | 待验证 |
+| 分屏、多窗口、画中画 | 1 次尝试 | `am start --windowingMode 3` 后窗口配置仍为 `fullscreen`，未能进入分屏；画中画无法由 adb 稳定触发 | 待验证 |
+| 长时间后台待机 | 0 | 未执行小时级待机 | 待验证 |
+| API 26–28 与 API 29+ 差异 | API 29 | 仅覆盖 Android 10（API 29）；`ACTIVITY_RESUMED=1`、`ACTIVITY_PAUSED=2`、`ACTIVITY_STOPPED=23`，其中 `ACTIVITY_STOPPED` 映射为 `OTHER` 并忽略 | API 29 已记录；API 26–28 待验证 |
+
+### 10.3 关键发现（阻塞 M1 通过）
+
+1. **探针自身前台事件覆盖识别状态**：10/10 轮切换采样中，探针 UI 的「最近识别的包名」始终为 `com.junctioner.timewise`，「最近一次状态转换」始终为 `ACTIVITY_RESUMED`，「状态转换时间」为探针自身被启动的时刻。原因是将探针自身包纳入 `ForegroundEventReducer`，每次打开探针都会产生更晚的 `ACTIVITY_RESUMED`，把此前推断的第三方前台应用覆盖。因此当前探针**无法验证对其他应用包名的识别**，这正是此前「状态机包名不变但事件时间变化」现象的根因。
+2. **原始事件诊断与系统日志一致**：10 轮中「最近一条原始事件包名/类型/时间」均与 `dumpsys usagestats` 末条事件吻合（如 `com.quark.browser / EVENT_23 / 1798412888888`），说明 `UsageEvents.queryEvents` 的读取与 2 分钟重叠窗口重放本身工作正常；`EVENT_23`（`ACTIVITY_STOPPED`）被正确归为 `OTHER` 而不改变状态。
+3. **通知栏与输入法不产生前台边界事件**：这两类系统界面期间 UsageEvents 不发出 `ACTIVITY_PAUSED`/`ACTIVITY_RESUMED` 或屏幕事件，基于 UsageEvents 的状态机会继续保持此前应用为前台。M2 若直接据此计时，需在规则层面明确保守处理，不得推断归属。
+
+### 10.4 结论与下一步
+
+按第 6 节通过条件，M1 **未通过**：核心识别结果显示探针自身而非目标应用；锁屏/息屏、分屏/多窗口/画中画、权限弹窗、长时间待机、API 26–28 仍待验证。
+
+需要用户明确批准后才能改动探针（例如将自身包名从前台状态机中排除，或增加后台可读的状态记录），再重新执行清单验证；在此之前不得推进 M2。
