@@ -63,6 +63,7 @@ class UsageStatsProbe(private val context: Context) {
         var rawType = "NO_EVENT"
         var rawTime = 0L
         var eventCount = 0
+        val probeEvents = mutableListOf<ProbeEvent>()
         if (events != null) {
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
@@ -71,39 +72,21 @@ class UsageStatsProbe(private val context: Context) {
                 rawPackageName = event.packageName
                 rawType = describeEventType(type)
                 rawTime = event.timeStamp
-                if (type == UsageEvents.Event.SCREEN_NON_INTERACTIVE ||
-                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && type == UsageEvents.Event.KEYGUARD_SHOWN)) {
-                    foregroundPackage = null
-                    latestType = if (type == UsageEvents.Event.SCREEN_NON_INTERACTIVE) "SCREEN_NON_INTERACTIVE" else "KEYGUARD_SHOWN"
-                    latestTime = event.timeStamp
-                    continue
-                }
-                if (type == UsageEvents.Event.SCREEN_INTERACTIVE ||
-                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && type == UsageEvents.Event.KEYGUARD_HIDDEN)) {
-                    foregroundPackage = null
-                    latestType = if (type == UsageEvents.Event.SCREEN_INTERACTIVE) "SCREEN_INTERACTIVE" else "KEYGUARD_HIDDEN"
-                    latestTime = event.timeStamp
-                    continue
-                }
-
-                val foregroundType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    type == UsageEvents.Event.ACTIVITY_RESUMED
-                } else type == UsageEvents.Event.MOVE_TO_FOREGROUND
-                val backgroundType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    type == UsageEvents.Event.ACTIVITY_PAUSED
-                } else type == UsageEvents.Event.MOVE_TO_BACKGROUND
-
-                if (foregroundType) {
-                    foregroundPackage = event.packageName
-                    latestType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "ACTIVITY_RESUMED" else "MOVE_TO_FOREGROUND"
-                    latestTime = event.timeStamp
-                } else if (backgroundType && event.packageName == foregroundPackage) {
-                    foregroundPackage = null
-                    latestType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "ACTIVITY_PAUSED" else "MOVE_TO_BACKGROUND"
-                    latestTime = event.timeStamp
-                }
+                probeEvents += ProbeEvent(
+                    packageName = event.packageName,
+                    kind = mapEventKind(type),
+                    timestamp = event.timeStamp
+                )
             }
         }
+
+        val reduced = ForegroundEventReducer.reduce(
+            ForegroundState(foregroundPackage, latestType, latestTime),
+            probeEvents
+        )
+        foregroundPackage = reduced.packageName
+        latestType = reduced.eventType
+        latestTime = reduced.eventTimeMillis
         lastQueryTime = now
 
         // Query even while locked/screen-off so the event cursor does not jump
@@ -129,6 +112,18 @@ class UsageStatsProbe(private val context: Context) {
                 rawPackageName, rawType, rawTime, eventCount
             )
         }
+    }
+
+    private fun mapEventKind(type: Int): ProbeEventKind = when {
+        type == UsageEvents.Event.SCREEN_INTERACTIVE -> ProbeEventKind.SCREEN_INTERACTIVE
+        type == UsageEvents.Event.SCREEN_NON_INTERACTIVE -> ProbeEventKind.SCREEN_NON_INTERACTIVE
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && type == UsageEvents.Event.KEYGUARD_SHOWN -> ProbeEventKind.KEYGUARD_SHOWN
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && type == UsageEvents.Event.KEYGUARD_HIDDEN -> ProbeEventKind.KEYGUARD_HIDDEN
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && type == UsageEvents.Event.ACTIVITY_RESUMED -> ProbeEventKind.ACTIVITY_RESUMED
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && type == UsageEvents.Event.ACTIVITY_PAUSED -> ProbeEventKind.ACTIVITY_PAUSED
+        type == UsageEvents.Event.MOVE_TO_FOREGROUND -> ProbeEventKind.MOVE_TO_FOREGROUND
+        type == UsageEvents.Event.MOVE_TO_BACKGROUND -> ProbeEventKind.MOVE_TO_BACKGROUND
+        else -> ProbeEventKind.OTHER
     }
 
     private fun describeEventType(type: Int): String = when (type) {
