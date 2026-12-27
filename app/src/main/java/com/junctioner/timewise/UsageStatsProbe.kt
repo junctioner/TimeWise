@@ -46,17 +46,17 @@ class UsageStatsProbe(private val context: Context) {
         val now = System.currentTimeMillis()
         val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-        if (!power.isInteractive || keyguard.isKeyguardLocked) {
-            foregroundPackage = null
-            latestType = "SCREEN_NOT_INTERACTIVE"
-            latestTime = now
-            lastQueryTime = now
-            return ForegroundResult("屏幕关闭或锁屏", null, latestType, latestTime)
-        }
+        val screenUnavailable = !power.isInteractive || keyguard.isKeyguardLocked
 
         val manager = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        // Reconstruct state once after process start; subsequent polls read only new events.
-        val begin = if (lastQueryTime == 0L) now - 24L * 60L * 60L * 1000L else lastQueryTime + 1L
+        // Re-read a short overlap to tolerate delayed UsageEvents publication.
+        // Events are replayed chronologically so late-arriving events inside the
+        // overlap can repair the inferred state instead of being permanently skipped.
+        val begin = if (lastQueryTime == 0L) {
+            now - INITIAL_LOOKBACK_MILLIS
+        } else {
+            (lastQueryTime - QUERY_OVERLAP_MILLIS).coerceAtLeast(0L)
+        }
         val events = manager.queryEvents(begin, now)
         val event = UsageEvents.Event()
         var rawPackageName: String? = null
@@ -106,6 +106,18 @@ class UsageStatsProbe(private val context: Context) {
         }
         lastQueryTime = now
 
+        // Query even while locked/screen-off so the event cursor does not jump
+        // over system events. Never expose a foreground app in that state.
+        if (screenUnavailable) {
+            foregroundPackage = null
+            latestType = "SCREEN_NOT_INTERACTIVE"
+            latestTime = now
+            return ForegroundResult(
+                "屏幕关闭或锁屏", null, latestType, latestTime,
+                rawPackageName, rawType, rawTime, eventCount
+            )
+        }
+
         return if (foregroundPackage.isNullOrBlank()) {
             ForegroundResult(
                 "无法确认前台应用（UNKNOWN）", null, latestType, latestTime,
@@ -146,5 +158,10 @@ class UsageStatsProbe(private val context: Context) {
         foregroundPackage = null
         latestType = "NO_FOREGROUND_EVENT"
         latestTime = 0L
+    }
+
+    private companion object {
+        const val INITIAL_LOOKBACK_MILLIS = 24L * 60L * 60L * 1000L
+        const val QUERY_OVERLAP_MILLIS = 2L * 60L * 1000L
     }
 }
