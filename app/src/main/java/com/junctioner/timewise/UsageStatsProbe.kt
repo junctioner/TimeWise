@@ -63,6 +63,7 @@ class UsageStatsProbe(private val context: Context) {
         var rawType = "NO_EVENT"
         var rawTime = 0L
         var eventCount = 0
+        var selfResumeTimeMillis: Long? = null
         val probeEvents = mutableListOf<ProbeEvent>()
         if (events != null) {
             while (events.hasNextEvent()) {
@@ -70,9 +71,14 @@ class UsageStatsProbe(private val context: Context) {
                 val type = event.eventType
                 val packageName = event.packageName
                 eventCount++
-                // Ignore the probe's own lifecycle events so opening this screen
-                // neither overwrites the inferred app nor pollutes raw diagnostics.
-                if (packageName == context.packageName) continue
+                // Track the probe's own resume so the pause it causes on the
+                // previous app can be excluded from foreground transitions.
+                if (packageName == context.packageName) {
+                    if (isForegroundResume(type) && event.timeStamp >= (selfResumeTimeMillis ?: 0L)) {
+                        selfResumeTimeMillis = event.timeStamp
+                    }
+                    continue
+                }
                 rawPackageName = packageName
                 rawType = describeEventType(type)
                 rawTime = event.timeStamp
@@ -87,7 +93,8 @@ class UsageStatsProbe(private val context: Context) {
         val reduced = ForegroundEventReducer.reduce(
             ForegroundState(foregroundPackage, latestType, latestTime),
             probeEvents,
-            context.packageName
+            context.packageName,
+            selfResumeTimeMillis
         )
         foregroundPackage = reduced.packageName
         latestType = reduced.eventType
@@ -118,6 +125,9 @@ class UsageStatsProbe(private val context: Context) {
             )
         }
     }
+
+    private fun isForegroundResume(type: Int): Boolean =
+        type == UsageEvents.Event.ACTIVITY_RESUMED || type == UsageEvents.Event.MOVE_TO_FOREGROUND
 
     private fun mapEventKind(type: Int): ProbeEventKind = when {
         type == UsageEvents.Event.SCREEN_INTERACTIVE -> ProbeEventKind.SCREEN_INTERACTIVE

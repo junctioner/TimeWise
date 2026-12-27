@@ -10,6 +10,8 @@ package com.junctioner.timewise
  * PAUSED events from the previous activity during app switches.
  * Events emitted by the probe application itself are excluded so opening the
  * diagnostic screen never overwrites the inferred third-party foreground app.
+ * A third-party pause immediately preceding the probe's own resume is likewise
+ * ignored, because it is caused by opening the diagnostic screen.
  */
 enum class ProbeEventKind {
     ACTIVITY_RESUMED,
@@ -36,10 +38,14 @@ data class ForegroundState(
 )
 
 object ForegroundEventReducer {
+    /** Maximum gap between a third-party pause and the probe's own resume that is treated as probe-open induced. */
+    const val SELF_RESUME_PAUSE_TOLERANCE_MILLIS = 1000L
+
     fun reduce(
         initial: ForegroundState,
         events: List<ProbeEvent>,
-        ownPackageName: String? = null
+        ownPackageName: String? = null,
+        selfResumeTimeMillis: Long? = null
     ): ForegroundState {
         // Exclude the already-consumed boundary as well as older events. This
         // makes replay idempotent even when two system events share a timestamp.
@@ -61,7 +67,14 @@ object ForegroundEventReducer {
 
                     ProbeEventKind.ACTIVITY_PAUSED,
                     ProbeEventKind.MOVE_TO_BACKGROUND -> {
-                        if (event.packageName != null && event.packageName == state.packageName) {
+                        // Opening the diagnostic screen pauses the previous app
+                        // immediately before the probe's own resume. That pause
+                        // must not clear the inferred third-party foreground app.
+                        val causedByProbeOpen = selfResumeTimeMillis != null &&
+                            event.timestamp <= selfResumeTimeMillis &&
+                            selfResumeTimeMillis - event.timestamp <= SELF_RESUME_PAUSE_TOLERANCE_MILLIS
+                        if (causedByProbeOpen) state
+                        else if (event.packageName != null && event.packageName == state.packageName) {
                             ForegroundState(null, event.kind.name, event.timestamp)
                         } else state
                     }

@@ -166,4 +166,68 @@ class ForegroundEventReducerTest {
 
         assertEquals(initial, result)
     }
+
+    @Test
+    fun pauseImmediatelyBeforeOwnResumeDoesNotClearForeground() {
+        val own = "com.junctioner.timewise"
+        val initial = ForegroundState("app.a", "ACTIVITY_RESUMED", 100)
+        val events = listOf(
+            ProbeEvent("app.a", ProbeEventKind.ACTIVITY_PAUSED, 200),
+            ProbeEvent(own, ProbeEventKind.ACTIVITY_RESUMED, 250)
+        )
+        val result = ForegroundEventReducer.reduce(initial, events, own, 250L)
+
+        assertEquals(initial, result)
+    }
+
+    @Test
+    fun pauseLongBeforeOwnResumeStillClearsForeground() {
+        val own = "com.junctioner.timewise"
+        val result = ForegroundEventReducer.reduce(
+            ForegroundState("app.a", "ACTIVITY_RESUMED", 100),
+            listOf(
+                ProbeEvent("app.a", ProbeEventKind.ACTIVITY_PAUSED, 200),
+                ProbeEvent(own, ProbeEventKind.ACTIVITY_RESUMED, 1500)
+            ),
+            own,
+            1500L
+        )
+
+        assertEquals(null, result.packageName)
+        assertEquals("ACTIVITY_PAUSED", result.eventType)
+    }
+
+    @Test
+    fun screenOffAfterOwnResumeStillClearsForeground() {
+        val own = "com.junctioner.timewise"
+        val result = ForegroundEventReducer.reduce(
+            ForegroundState("app.a", "ACTIVITY_RESUMED", 100),
+            listOf(
+                ProbeEvent("app.a", ProbeEventKind.ACTIVITY_PAUSED, 200),
+                ProbeEvent(own, ProbeEventKind.ACTIVITY_RESUMED, 250),
+                ProbeEvent(null, ProbeEventKind.SCREEN_NON_INTERACTIVE, 300)
+            ),
+            own,
+            250L
+        )
+
+        assertEquals(null, result.packageName)
+        assertEquals("SCREEN_NON_INTERACTIVE", result.eventType)
+        assertEquals(300L, result.eventTimeMillis)
+    }
+
+    @Test
+    fun probeOpenPauseRuleIsIdempotentOnReplay() {
+        val own = "com.junctioner.timewise"
+        val events = listOf(
+            ProbeEvent("app.a", ProbeEventKind.ACTIVITY_PAUSED, 200),
+            ProbeEvent(own, ProbeEventKind.ACTIVITY_RESUMED, 250)
+        )
+        val once = ForegroundEventReducer.reduce(
+            ForegroundState("app.a", "ACTIVITY_RESUMED", 100), events, own, 250L
+        )
+        val twice = ForegroundEventReducer.reduce(once, events, own, 250L)
+
+        assertEquals(once, twice)
+    }
 }

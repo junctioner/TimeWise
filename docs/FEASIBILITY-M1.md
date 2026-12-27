@@ -1,6 +1,6 @@
 # TimeWise V1.0 — 技术可行性核查与 M1 验证计划
 
-> 状态：PCT-AL10（Android 10 / API 29）已完成可执行项真机实测；已按批准排除探针自身包并复测，M1 关键验证**仍未通过**（探针打开引起的 PAUSED 使识别状态恒为 UNKNOWN），详见第 10 节。
+> 状态：PCT-AL10（Android 10 / API 29）核心前台识别已 10/10 可重复验证通过；锁屏/息屏主动循环、分屏/画中画、权限弹窗、长时间待机、API 26–28 仍待验证，M1 全量未宣告完成，详见第 10.6 节。
 > 范围：只核查 PRD 已确认的核心能力；前台识别技术路线已按用户确认改为 UsageStatsManager。
 
 ## 1. 初步结论
@@ -140,3 +140,12 @@
 - 解锁后一次观察：状态转换为 `SCREEN_NOT_INTERACTIVE`，包名暂无，原始事件 `android / EVENT_18`（`KEYGUARD_HIDDEN`）；为「锁屏/息屏不保留旧应用作为前台」提供部分证据，但锁屏期间 UI 不可读，该项仍标记待验证。
 - **新根因**：排除自身包后，打开探针必然使此前前台应用产生 `ACTIVITY_PAUSED`，而探针自身 `ACTIVITY_RESUMED` 已被过滤；按保守规则，PAUSED 清空前台状态，因此探针界面恒为 UNKNOWN，仍无法验证「识别到其他应用包名」。
 - **判定**：M1 仍未通过。后续需用户明确批准进一步调整诊断语义（例如忽略由探针自身打开引起的 PAUSED，或展示最近一次第三方 `ACTIVITY_RESUMED`），或明确改以系统 UsageEvents 日志作为 M1 验证依据；在此之前不得推进 M2。
+
+### 10.6 忽略探针打开引起的 PAUSED 后复测（2026-12-28 07:45）
+
+- 已批准改动：`ForegroundEventReducer.reduce` 增加 `selfResumeTimeMillis` 参数与 1000ms 容差，忽略紧邻探针自身 `ACTIVITY_RESUMED` 之前的第三方 `ACTIVITY_PAUSED`；`UsageStatsProbe` 采集最近一次自身前台事件时间。`SCREEN_*` / `KEYGUARD_*` 事件仍无条件清空前台状态。新增 4 个 JUnit 用例，总计 **16 tests / 0 failures / 0 errors**；`:app:testDebugUnitTest :app:assembleDebug` 通过，新 APK 已安装到 PCT-AL10。
+- 双应用切换 10/10：探针 UI 均显示「根据最近使用事件推断 / `com.quark.browser` / `ACTIVITY_RESUMED`」，状态转换时间与系统事件一致；不再误报 `com.junctioner.timewise`，也不再恒为 UNKNOWN。
+- 授权撤销与恢复 10/10：撤销均显示「未授权 / UNKNOWN / 0 事件」；恢复后均显示「已授权 / `com.huawei.android.launcher` / `ACTIVITY_RESUMED`」。最终 `GET_USAGE_STATS: allow`。
+- 返回桌面 / 打开系统设置 10/10：桌面 10/10 显示 `com.huawei.android.launcher`，系统设置 10/10 显示 `com.android.settings`，顺序与时间戳一致。
+- 锁屏/息屏：解锁后观察到 `SCREEN_NOT_INTERACTIVE` → UNKNOWN（见 10.5），但锁屏期间 UI 不可读且未主动执行 10 次锁屏/息屏循环，仍标记待验证。
+- **判定**：核心前台识别链路（事件顺序可重复解释、状态边界与探针输出一致、无授权/无法确认时明确 UNKNOWN）在 PCT-AL10 / API 29 上**通过**；按第 6 节全量清单与 AGENTS.md 完成定义，锁屏/息屏主动循环、分屏/多窗口/画中画、系统权限弹窗、长时间后台待机、API 26–28 仍待验证，因此**不宣告 M1 全量完成，不进入 M2**。通知栏与输入法期间无前台边界事件（见 10.3）仍需在 M2 计时规则中保守处理。
