@@ -6,6 +6,7 @@ on:
       - feature/m1-foreground-app-probe
       - feature/m1-usagestats-probe
       - fix/m1-usageevents-cursor-overlap
+      - feature/m1-chronological-package-history
   pull_request:
     branches:
       - main
