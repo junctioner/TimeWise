@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - main
+      - feature/m1-foreground-app-probe
+      - feature/m1-usagestats-probe
+      - fix/m1-usageevents-cursor-overlap
   pull_request:
     branches:
       - main
@@ -26,6 +29,8 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+      - name: Run JVM unit tests
+        run: gradle --no-daemon :app:testDebugUnitTest
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
       - name: Upload debug APK

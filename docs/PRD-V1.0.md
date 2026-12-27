@@ -159,8 +159,8 @@ V1.0 包含以下主要页面：
 - 最低支持 Android 8.0（API 26）。
 - Room：本地结构化数据存储。
 - DataStore：应用设置存储。
-- AccessibilityService：用于识别前台应用及窗口/应用切换事件。
-- UsageStatsManager：辅助校验应用使用情况。
+- UsageStatsManager：通过 UsageEvents 识别前台应用及切换事件，需用户手动授予「使用情况访问」。
+- 不使用 AccessibilityService：不读取其他应用窗口节点、文字或通知。
 - Foreground Service：承载需要持续运行的后台监控，并按 Android 版本要求实现通知及服务类型配置。
 - WorkManager：执行非实时的数据维护、补偿或周期性整理任务，不用于要求实时精确的前台识别。
 
@@ -188,7 +188,7 @@ V1.0 包含以下主要页面：
 
 ### 6.4 Android 系统限制
 
-AccessibilityService、UsageStatsManager 和前台服务均受 Android 版本、权限状态及设备厂商后台策略影响。用户撤销权限、系统停止服务或厂商限制后台运行时，监控可能中断。
+UsageStatsManager 和前台服务均受 Android 版本、权限状态及设备厂商后台策略影响。用户撤销权限、系统停止服务或厂商限制后台运行时，监控可能中断。
 
 产品必须：
 - 检测并展示关键权限状态。
@@ -337,7 +337,7 @@ Room 负责结构化业务数据；DataStore 负责轻量应用设置。必要�
 - 监控状态展示。
 - Android 8.0 及以上兼容性验证。
 
-优先验证 AccessibilityService 前台识别准确性和后台运行稳定性。M1 不应在识别链路未验证前过早扩展完整限额功能。
+优先验证 UsageStatsManager / UsageEvents 前台识别准确性、事件完整性和后台恢复行为；不启用无障碍服务。M1 不应在识别链路未验证前过早扩展完整限额功能。
 
 ### M2：计时引擎与数据管理
 

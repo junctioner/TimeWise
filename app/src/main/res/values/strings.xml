@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">专注时光</string>
+    <string name="accessibility_service_description">仅用于识别前台应用包名和应用切换状态，不读取其他应用的屏幕文字或内容。</string>
+</resources>

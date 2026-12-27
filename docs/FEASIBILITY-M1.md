@@ -1,140 +1,133 @@
 # TimeWise V1.0 — 技术可行性核查与 M1 验证计划
 
-> 状态：桌面资料核查完成；设备实测尚未完成。
-> 范围：只核查 PRD 已确认的核心能力，不构成需求变更。
-> 仓库当前状态：截至本次核查，main 分支仅包含 README、AGENTS.md 与 PRD 文档，尚无 Android 源码，因此不能声称已构建或设备验证。
+> 状态：PCT-AL10（Android 10 / API 29）已完成可执行项真机实测；M1 关键验证**未通过**（探针自身前台事件覆盖识别状态），详见第 10 节。
+> 范围：只核查 PRD 已确认的核心能力；前台识别技术路线已按用户确认改为 UsageStatsManager。
 
 ## 1. 初步结论
 
-**结论：V1.0 核心方向有条件可行；M1 前台应用识别验证可先行。**
+**结论：V1.0 核心方向有条件可行；M1 必须验证 UsageStatsManager 在目标设备上的事件完整性、时序和恢复行为。**
 
-关键条件：
-- AccessibilityService 可以接收窗口/界面状态事件，并从事件中读取来源包名；但不同应用、系统界面和厂商设备的事件覆盖与时序必须实测。
-- UsageStatsManager 可查询使用事件和统计，但需要用户授予“使用情况访问”特殊访问权限；数据是系统记录，不应作为秒级实时计时主时钟。
-- Android 11+ 默认过滤可见应用包；读取完整已安装应用列表需要合理声明包可见性。QUERY_ALL_PACKAGES 有隐私和 Google Play 审核约束，不应未经评估直接加入。
-- Foreground Service 并非可随意从后台启动。Android 12+ 对后台启动有严格限制；Android 14+ 对服务类型及对应权限有要求。不能先假定必须使用它，也不能在没有合规服务类型的情况下强行加入。
-- 普通第三方应用不能保证在所有设备上永久运行，也不能保证绝对阻止其他应用。产品必须如实呈现监控中断。
+- UsageStatsManager 可查询系统记录的应用使用事件；需要用户在系统设置中授予“使用情况访问”特殊访问权限，不需要启用无障碍服务。
+- API 29+ 使用 ACTIVITY_RESUMED / ACTIVITY_PAUSED；较早版本使用 MOVE_TO_FOREGROUND / MOVE_TO_BACKGROUND。屏幕交互和锁屏事件可用于保守清空前台推断状态。
+- UsageEvents 是系统历史事件，不是保证秒级实时的前台回调。当前 M1 探针查询最近 24 小时事件并定时刷新，仅用于技术验证，不可直接作为最终计时主时钟。
+- 分屏、多窗口、画中画、系统界面切换、OEM 定制和事件缺失可能使“最近恢复的 Activity”不等于唯一焦点窗口。无法确认时必须 UNKNOWN，不得补算。
+- Android 11+ 默认过滤可见应用包；应用列表使用 launcher intent 最小查询声明。完整安装包清单需单独评估包可见性与发布政策。
+- 当前 M1 不引入 AccessibilityService 或 Foreground Service。
 
-## 2. 可行性矩阵
+## 2. 核心能力可行性矩阵
 
-| 需求点 | 初步实现路径 | 权限/条件 | 主要风险与限制 | 结论 | 验证方法 |
+| 需求点 | 实现路径 | 权限/条件 | 风险与限制 | 结论 | 验证 |
 |---|---|---|---|---|---|
-| Android 8.0+ 原生应用 | Kotlin + Compose | 正常应用安装 | 需按目标 SDK 处理各 Android 版本行为差异 | 可行 | 建立空项目，API 26 编译并在设备安装 |
-| 已安装应用列表 | PackageManager 查询 launcher activities / installed packages | Android 11+ 包可见性声明；若要查询所有应用，评估 QUERY_ALL_PACKAGES 与发布政策 | Android 11+ 默认过滤应用；完整列表权限可能受应用商店政策审查 | 有条件可行 | API 26、30+ 对比查询结果；检查缺失应用 |
-| 前台应用识别 | AccessibilityService 监听窗口状态/窗口变化事件，读取 event.packageName | 用户在系统设置中手动启用无障碍服务 | 事件不保证覆盖所有应用和所有设备；多窗口、系统弹窗、输入法、启动器等需定义处理 | 有条件可行，M1 首要验证项 | 逐一切换目标应用、桌面、系统设置、通知栏、输入法、弹窗并记录事件 |
-| 锁屏/息屏识别 | 结合屏幕交互/锁屏事件、服务回调及可用系统信号 | 无额外敏感权限的方案优先 | 锁屏状态与前台窗口事件可能存在竞态；必须采用保守暂停策略 | 有条件可行 | 锁屏、息屏、亮屏、解锁重复测试；未知状态不计时 |
-| UsageStats 辅助校验 | UsageStatsManager.queryEvents / queryUsageStats | 用户授予 Usage Access；PACKAGE_USAGE_STATS 为特殊访问，不是普通运行时弹窗权限 | 事件记录可能延迟/不完整；系统保留窗口有限；不适合作为实时秒级主时钟 | 可行，定位为辅助 | 比对无障碍事件日志与 UsageEvents 查询结果 |
-| 有效前台计时 | M1 识别事件驱动状态机；M2 使用 elapsedRealtime 等单调时钟累计确认区间 | 依赖识别状态可靠 | 事件丢失、进程死亡、系统时间调整、跨日边界 | 有条件可行 | 前后台切换、息屏、重启、进程回收、时间调整测试 |
-| 后台持续监控 | 优先验证 AccessibilityService 自身生命周期；仅在证明确有必要后评估 Foreground Service | Android 版本相关；Android 12+ 后台启动限制，Android 14+ 类型/权限要求 | 不应把前台服务视为绕过系统限制的手段；厂商电池管理可能终止进程 | 有条件可行 | 屏幕关闭、长时间待机、后台限制、重启及厂商设备实测 |
-| 达到限额提醒/普通限制 | 在已确认目标应用前台时触发应用内提示/限制界面 | 依赖可靠前台识别与合法界面呈现方式 | 后台启动 Activity 受系统限制；不能保证覆盖所有系统场景 | 有条件可行，M3 再验证 | 达限额时在目标应用前台触发；检查系统版本差异 |
-| 本地数据保存 | Room + DataStore | 无特殊权限 | 进程异常时事务一致性、迁移 | 可行 | 单元测试、重启后恢复测试 |
-| 每日重置/次日生效规则 | 本地日期周期与待生效规则；单调时钟用于区间时长，墙上时钟用于日历边界 | 本地时区/时间变更监听与恢复逻辑 | 时区切换、用户改时间、跨日会话 | 可行但需严谨实现 | 模拟跨日、重置时间修改、时区与系统时间变化 |
-| 5/10 分钟临时延长 | 本地授权记录 + 当前目标应用有效前台时长扣减 | 无新增权限 | 必须与有效前台计时状态机共享同一计时口径 | 可行 | 切换应用/锁屏暂停，恢复后继续；每日次数边界测试 |
-| 统计报告 | 基于本地会话聚合 | 无新增权限 | 统计口径依赖会话数据可信 | 可行 | 与原始会话逐项核对 |
+| Android 8.0+ 原生应用 | Kotlin + Compose | 正常安装 | 需按 API 版本适配 | 可行 | API 26 编译及设备运行 |
+| 启动器应用列表 | PackageManager launcher intent | 最小化 queries 声明 | 不等于完整安装包清单 | 有条件可行 | 与设备启动器逐项核对 |
+| 前台应用识别 | UsageStatsManager.queryEvents | 用户授予 Usage Access 特殊访问权限 | 历史事件延迟、多窗口和 OEM 差异 | 有条件可行，M1 首要验证项 | 连续切换应用并核对事件顺序和时间 |
+| 锁屏/息屏 | PowerManager、KeyguardManager 与 UsageEvents 屏幕/锁屏事件 | 系统状态 API | 事件顺序竞态；状态不明时必须暂停 | 有条件可行 | 锁屏、息屏、亮屏、解锁重复测试 |
+| 有效前台计时 | 识别可靠后，以状态机和单调时钟累计确认区间 | 依赖 M1 识别准确 | UsageEvents 不能保证秒级实时 | 待 M1 验证 | 对比切换时间及保守误差 |
+| 后台监控 | 暂不决定常驻服务；先验证查询可用性和进程恢复 | Usage Access | 后台进程调度与厂商限制 | 待验证 | 后台待机、进程回收后恢复 |
+| 限额、延长、统计 | 依 PRD 后续阶段 | 依赖可信会话数据 | M1 未验证前不得开发 | 未验证 | M1 通过后再进入后续阶段 |
 
-## 3. 关键技术判断
+## 3. UsageStatsManager 技术边界
 
-### 3.1 AccessibilityService 是 M1 的主验证方向
-
-Android 官方文档说明无障碍服务可接收界面/窗口事件；AccessibilityEvent 提供 packageName 等事件信息。窗口状态事件可作为前台变化的线索，但并不等同于 Android 为所有应用提供了一个绝对可靠的“当前前台应用”API。
-
-因此：
-- M1 只记录事件类型、来源包名、事件时间和服务状态。
-- 不读取 event.text、节点文本或其他应用内容。
-- 对无法判定的系统窗口、空包名或事件冲突，记录为 UNKNOWN，不猜测归属。
-- 必须在真实设备上覆盖常见应用、桌面、系统界面和锁屏流程。
-
-参考：
-- https://developer.android.com/guide/topics/ui/accessibility/views/service
-- https://developer.android.com/reference/android/view/accessibility/AccessibilityEvent
-
-### 3.2 UsageStatsManager 只作辅助
-
-官方 API 的 queryEvents 从 API 21 起可用，但需要 Usage Access；系统事件记录不是面向实时逐秒计时的高频回调机制。它适合用于辅助核对或在服务恢复后检查有限范围内的系统记录，不可用来补算无法确认的时间。
+- queryEvents(begin, end) 返回系统记录的使用事件。
+- Android Q（API 29）起优先使用 ACTIVITY_RESUMED / ACTIVITY_PAUSED；较早版本使用 MOVE_TO_FOREGROUND / MOVE_TO_BACKGROUND。
+- 使用情况访问通过 AppOpsManager.OPSTR_GET_USAGE_STATS 检查，用户需在系统“使用情况访问”设置中授权。
+- UsageEvents 是历史事件，不保证实时回调或精确到秒的切换边界。M1 探针轮询与事件重建仅用于观察，不代表最终计时架构已确定。
+- 分屏、多窗口、画中画和系统窗口可能出现多个 Activity 状态；不能把最后一个事件简单等同于唯一焦点应用。
+- 屏幕关闭、锁屏、权限撤销、事件缺失、空包名、进程重启后的状态不确定时，必须显示 UNKNOWN 并暂停，不允许推断或补计。
+- 不读取无障碍节点、其他应用文本、聊天内容或通知。
 
 参考：
 - https://developer.android.com/reference/android/app/usage/UsageStatsManager
-
-### 3.3 已安装应用列表需要控制包可见性范围
-
-Android 11（API 30）起，应用查询其他已安装应用时会受到 package visibility 过滤。应先用最小化的查询声明验证产品所需应用是否能完整列出；只有确实无法满足核心场景时，才评估 QUERY_ALL_PACKAGES，并单独评估发布渠道政策。不要默认申请全量可见权限。
-
-参考：
+- https://developer.android.com/reference/android/app/usage/UsageEvents
+- https://developer.android.com/reference/android/app/AppOpsManager#OPSTR_GET_USAGE_STATS
 - https://developer.android.com/training/package-visibility
-- https://developer.android.com/training/package-visibility/declaring
-
-### 3.4 暂不决定引入 Foreground Service
-
-PRD 当前写有 Foreground Service 作为可能的监控承载方式，但这不是未经验证就必须实现的前提。Android 12+ 限制后台启动前台服务；Android 14+ 要求声明适当服务类型及权限。若没有适配本产品用途的合法服务类型或必要性证据，不应为“看起来更稳定”而强行引入。
-
-先验证 AccessibilityService 在目标设备上的实际生命周期与稳定性，再决定是否需要补充前台服务；如需调整 PRD 技术表述，先向用户说明并取得确认。
-
-参考：
-- https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start
-- https://developer.android.com/develop/background-work/services/fgs/service-types
-- https://developer.android.com/about/versions/14/changes/fgs-types-required
 
 ## 4. M1 最小验证范围
 
-只实现以下内容：
 1. Kotlin + Compose 最小可构建工程。
-2. 已安装应用列表读取和简单展示。
-3. AccessibilityService 配置与启用状态展示。
-4. 监听窗口状态变化并记录来源 packageName。
-5. 展示实时识别结果和有限事件日志。
-6. 识别未知/系统状态并安全降级，不累计、不猜测。
-7. 基础诊断信息：Android 版本、服务连接状态、权限状态。
+2. 读取并展示可从启动器启动的应用列表。
+3. 检查 Usage Access 授权状态，并提供打开系统授权页面的入口。
+4. 通过 UsageEvents 识别并展示最近前台包名、事件类型和时间。
+5. 对屏幕关闭、锁屏、无授权、无事件和无法确认状态安全降级为 UNKNOWN。
+6. 不实现计时、限额、拦截、统计、临时延长或后台常驻服务。
 
-明确不做：
-- 每日限额和超时拦截。
-- 使用统计报表。
-- 临时延长授权。
-- 复杂首页、主题、美化和动画。
-- 云同步、账号、网络服务。
-- 未经批准的额外权限或后台常驻方案。
+## 5. M1 原始事件诊断
 
-## 5. M1 设备验证清单
+为定位 OEM 设备上“状态机包名不变但事件时间变化”的现象，诊断页同时展示：
+- 状态机推断的前台包名、最近处理的状态事件类型与时间。
+- 本轮查询返回的最后一条原始 UsageEvents 包名、事件类型、事件时间及事件数量。
 
-每项至少重复 10 次，记录原始事件与预期结果；不能只凭 UI 看起来正常判定通过。
+原始事件字段只用于诊断，不代表该包名就是唯一焦点窗口；事件数量为 0 或原始事件与状态机结果不一致时，不得据此开始计时。设备验证仍需逐项核对应用切换、桌面和锁屏行为。
 
-| 场景 | 预期 |
-|---|---|
-| 启动受控候选应用 A | 事件日志能识别 A 的包名 |
-| A 切换到应用 B | 记录 B，A 的前台区间结束 |
-| B 返回桌面 | 识别为桌面/非目标状态或 UNKNOWN，不归属给 B |
-| 打开系统设置 | 不错误归属给上一个应用 |
-| 展开通知栏/快捷设置 | 不错误归属给之前的应用 |
-| 打开输入法并输入 | 不把输入法错误识别为被管理应用使用 |
-| 弹出系统权限对话框 | 状态可解释；无法确定时为 UNKNOWN |
-| 锁屏/息屏 | 停止有效计时依据；不能把锁屏时间计入应用 |
-| 亮屏/解锁 | 重新确认前台后才恢复 |
-| 无障碍服务关闭/被停止 | 明确显示监控不可用，不显示正常 |
-| 设备重启 | 服务状态重新检查；确认前不补计时 |
-| 长时间后台待机 | 记录服务是否存活及事件是否丢失，不预设通过 |
+## 6. 设备验证清单
 
-### M1 通过条件
+每项至少重复 10 次并记录设备型号、Android 版本、授权状态和事件时间：
+- 首次授权与撤销授权。
+- 在两个普通应用间反复切换，核对包名和切换顺序。
+- 返回桌面、打开系统设置、展开通知栏和快捷设置。
+- 输入法显示、系统权限弹窗。
+- 锁屏、息屏、亮屏、解锁。
+- 分屏、多窗口及画中画（若设备支持）。
+- 长时间后台待机、进程回收后重新打开探针。
+- API 26-28 与 API 29+ 事件类型差异。
 
-- 构建成功并可安装。
-- 应用列表结果与设备实际情况经核对，任何可见性缺失均有记录。
-- 对测试场景中的前台切换，识别结果可重复、可解释。
-- 服务关闭、权限缺失和 UNKNOWN 状态均能被正确展示。
-- 未确认的时间绝不被错误归属。
-- Android 8.0（API 26）至少完成编译与基础运行验证；更高版本设备需按实际设备矩阵逐步验证。
-- 所有尚未实测的设备兼容性标记为“待验证”。
+**通过条件：**事件顺序和状态边界可重复解释；无授权或无法确认时明确 UNKNOWN；锁屏/息屏不保留旧应用作为前台；不将未知区间归属给应用。构建成功不等于设备实测通过。
 
-## 6. 当前阻塞与需要的实测设备
+## 7. 其他技术风险
 
-仓库当前没有 Android 工程代码，无法直接构建或运行 M1。
+- Foreground Service 在 Android 12+ 和 Android 14+ 有后台启动、服务类型及权限限制；当前 M1 不引入。
+- Room、DataStore、每日重置、限额和临时延长属于后续阶段，不在 M1 实现。
+- 未实测的 Android 版本与厂商行为均标记为待验证。
 
-开始 M1 设备验证前，需要明确实际测试设备的 Android 版本与型号。若沿用此前测试过的 Android 10 设备，可先以该设备作为首个验证目标；这不代表已验证 Android 8.0+ 全部设备。
+## 8. 官方参考资料
 
-## 7. 官方参考资料
-
-- Accessibility service：https://developer.android.com/guide/topics/ui/accessibility/views/service
-- AccessibilityEvent：https://developer.android.com/reference/android/view/accessibility/AccessibilityEvent
 - UsageStatsManager：https://developer.android.com/reference/android/app/usage/UsageStatsManager
+- UsageEvents：https://developer.android.com/reference/android/app/usage/UsageEvents
+- Usage Access：https://developer.android.com/reference/android/app/AppOpsManager#OPSTR_GET_USAGE_STATS
 - Package visibility：https://developer.android.com/training/package-visibility
-- Declare package visibility：https://developer.android.com/training/package-visibility/declaring
-- Foreground service background-start restrictions：https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start
-- Foreground service types：https://developer.android.com/develop/background-work/services/fgs/service-types
-- Android 14 foreground service type requirements：https://developer.android.com/about/versions/14/changes/fgs-types-required
+- Foreground service restrictions：https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start
+
+
+## 9. M1 探针查询与状态生命周期修正
+
+- 轮询查询采用 2 分钟重叠窗口，避免仅从上次查询时间之后读取而永久漏掉短暂延迟写入的事件；重叠区间按时间顺序重放。
+- 锁屏/息屏期间仍查询 UsageEvents 并推进查询游标，随后强制将前台状态置空，避免跳过锁屏区间内的系统事件；此时不暴露任何前台应用。
+- Compose 识别结果状态不再因应用列表/权限刷新键变化而重建，避免轮询协程继续更新已经脱离界面的旧状态对象。
+- 这些改动属于探针诊断可靠性修正，不代表华为设备上的 OEM 事件完整性已经实测通过。UsageEvents 延迟超过重叠窗口、分屏和多窗口等情况仍需设备验证。
+
+## 10. 真机实测记录（2026-12-28）
+
+### 10.1 环境与基线
+
+- 设备：PCT-AL10（华为），Android 10 / API 29，`GET_USAGE_STATS: allow`。
+- 应用：`com.junctioner.timewise` 0.1.0-m1，分支 `fix/m1-usageevents-cursor-overlap`（ae70317）构建产物 `app-debug.apk`（2026-12-27 23:12）。
+- 本地单测：`:app:testDebugUnitTest` 9 tests / 0 failures / 0 errors。
+- 证据来源：探针界面 `uiautomator dump` 文本、`dumpsys usagestats` 的 `Last 24 hour events` 事件段、`dumpsys input_method`、`appops get`。仅读取系统事件与自身界面，未读取其他应用 UI、文字或通知。
+
+### 10.2 逐项结果
+
+| 清单项 | 重复次数 | 实测结果 | 判定 |
+|---|---|---|---|
+| 授权撤销与恢复 | 10 轮 | 撤销后每轮均显示「未授权使用情况访问 / 包名暂无 / UNKNOWN / 0 事件」；恢复后 10/10 显示「已授权 / ACTIVITY_RESUMED / com.junctioner.timewise」；最终 `GET_USAGE_STATS: allow` | 通过 |
+| 两个普通应用反复切换（com.baidu.searchbox ↔ com.quark.browser） | 10 轮 | 系统事件顺序可重复解释：A 的 PAUSED/STOPPED 与 B 的 RESUMED 按时间到达，10 轮中 B 最终 RESUMED 均为 `com.quark.browser`；探针原始事件字段与系统日志一致（末条为 `EVENT_23` = `ACTIVITY_STOPPED`，reducer 正确忽略） | 系统事件通过；**探针识别结果不通过**（见 10.3） |
+| 返回桌面 / 打开系统设置 | 10 轮 | 每轮依次产生 `com.quark.browser` → `com.huawei.android.launcher` → `com.android.settings` 的 `ACTIVITY_RESUMED`，顺序与时间戳一致 | 系统事件通过；探针识别结果不通过 |
+| 展开通知栏 / 快捷设置 | 10 轮 | 通知栏面板展开（「没有通知」），10/10 期间无新增 `ACTIVITY_RESUMED`/`ACTIVITY_PAUSED`/屏幕/锁屏事件，最后前台事件仍停留在 `com.android.settings`；快捷设置面板未通过 UI 文本确认独立展开 | 事件边界已记录；快捷设置独立展开待验证 |
+| 输入法显示 | 10 轮 | `mInputShown=true→false` 10/10；期间无新增前台/屏幕/锁屏事件，前台事件仍停留在 `com.baidu.searchbox` | 事件边界已记录 |
+| 进程回收后重新打开探针 | 20+ 次 | 每轮采样前 `am force-stop` 后重新启动，权限状态与事件读取均正常恢复 | 通过 |
+| 锁屏、息屏、亮屏、解锁 | 0 | 设备存在锁屏密码，触发熄屏/锁屏会导致设备锁死且无法由 adb 自动解锁，本轮未执行 | 待验证（需用户解锁配合） |
+| 系统权限弹窗 | 0 | 未找到可稳定触发的运行时权限弹窗场景 | 待验证 |
+| 分屏、多窗口、画中画 | 1 次尝试 | `am start --windowingMode 3` 后窗口配置仍为 `fullscreen`，未能进入分屏；画中画无法由 adb 稳定触发 | 待验证 |
+| 长时间后台待机 | 0 | 未执行小时级待机 | 待验证 |
+| API 26–28 与 API 29+ 差异 | API 29 | 仅覆盖 Android 10（API 29）；`ACTIVITY_RESUMED=1`、`ACTIVITY_PAUSED=2`、`ACTIVITY_STOPPED=23`，其中 `ACTIVITY_STOPPED` 映射为 `OTHER` 并忽略 | API 29 已记录；API 26–28 待验证 |
+
+### 10.3 关键发现（阻塞 M1 通过）
+
+1. **探针自身前台事件覆盖识别状态**：10/10 轮切换采样中，探针 UI 的「最近识别的包名」始终为 `com.junctioner.timewise`，「最近一次状态转换」始终为 `ACTIVITY_RESUMED`，「状态转换时间」为探针自身被启动的时刻。原因是将探针自身包纳入 `ForegroundEventReducer`，每次打开探针都会产生更晚的 `ACTIVITY_RESUMED`，把此前推断的第三方前台应用覆盖。因此当前探针**无法验证对其他应用包名的识别**，这正是此前「状态机包名不变但事件时间变化」现象的根因。
+2. **原始事件诊断与系统日志一致**：10 轮中「最近一条原始事件包名/类型/时间」均与 `dumpsys usagestats` 末条事件吻合（如 `com.quark.browser / EVENT_23 / 1798412888888`），说明 `UsageEvents.queryEvents` 的读取与 2 分钟重叠窗口重放本身工作正常；`EVENT_23`（`ACTIVITY_STOPPED`）被正确归为 `OTHER` 而不改变状态。
+3. **通知栏与输入法不产生前台边界事件**：这两类系统界面期间 UsageEvents 不发出 `ACTIVITY_PAUSED`/`ACTIVITY_RESUMED` 或屏幕事件，基于 UsageEvents 的状态机会继续保持此前应用为前台。M2 若直接据此计时，需在规则层面明确保守处理，不得推断归属。
+
+### 10.4 结论与下一步
+
+按第 6 节通过条件，M1 **未通过**：核心识别结果显示探针自身而非目标应用；锁屏/息屏、分屏/多窗口/画中画、权限弹窗、长时间待机、API 26–28 仍待验证。
+
+需要用户明确批准后才能改动探针（例如将自身包名从前台状态机中排除，或增加后台可读的状态记录），再重新执行清单验证；在此之前不得推进 M2。
