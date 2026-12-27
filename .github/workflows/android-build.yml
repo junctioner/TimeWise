@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/m1-foreground-app-probe
+      - feature/m1-usagestats-probe
   pull_request:
     branches:
       - main
