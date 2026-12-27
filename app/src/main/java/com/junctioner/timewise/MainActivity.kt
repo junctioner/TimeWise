@@ -41,7 +41,7 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
     val apps = remember(refreshKey) { loadLaunchableApps(context) }
     val permissionGranted = remember(refreshKey) { hasUsageAccess(context) }
     val probe = remember(context) { UsageStatsProbe(context) }
-    var result by remember(refreshKey, permissionGranted) {
+    var result by remember(permissionGranted) {
         mutableStateOf(if (permissionGranted) probe.readForeground() else ForegroundResult.unavailable("未授权使用情况访问"))
     }
     LaunchedEffect(permissionGranted) {
