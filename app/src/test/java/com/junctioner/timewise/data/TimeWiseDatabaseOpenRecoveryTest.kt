@@ -78,6 +78,8 @@ class TimeWiseDatabaseOpenRecoveryTest {
             assertNull(reopened.usageSessionDao().getActive())
             val recovered = reopened.usageSessionDao()
                 .listForCycleAndPackage("2026-12-28", "test.package")
+            println("RECOVERY_DEBUG rows=" + recovered.joinToString { "id=${it.sessionId},start=${it.sessionStartMs},end=${it.sessionEndMs},reason=${it.endReason},status=${it.endStatus},basis=${it.monotonicBasis}" })
+            println("RECOVERY_DEBUG indexes=" + reopened.openHelper.readableDatabase.query("SELECT name FROM sqlite_master WHERE type='index'").use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) } })
 
             assertEquals(2, recovered.size)
             assertFalse(recovered.any { it.sessionEndMs == null })
