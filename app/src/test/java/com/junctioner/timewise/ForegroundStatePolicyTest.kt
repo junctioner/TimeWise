@@ -23,7 +23,7 @@ class ForegroundStatePolicyTest {
     }
 
     @Test
-    fun preservesRecentTransitionTimestampForMonotonicAlignment() {
+    fun anchorsRecentTransitionToCurrentSampleTime() {
         val now = 1_000_000L
         val eventTime = now - 30_000L
         val state = ForegroundStatePolicy.resolve(
@@ -35,7 +35,7 @@ class ForegroundStatePolicyTest {
         )
 
         assertEquals("com.example.managed", state.packageName)
-        assertEquals(eventTime, state.eventTimeMillis)
+        assertEquals(now, state.eventTimeMillis)
     }
 
     @Test
