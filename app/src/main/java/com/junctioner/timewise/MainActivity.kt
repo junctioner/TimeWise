@@ -93,6 +93,11 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
                 onClick = { selectedPage = 1 },
                 text = { Text("已安装应用") }
             )
+            Tab(
+                selected = selectedPage == 2,
+                onClick = { selectedPage = 2 },
+                text = { Text("数据库") }
+            )
         }
 
         when (selectedPage) {
@@ -164,7 +169,7 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
                 }
             }
 
-            else -> {
+            1 -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -188,6 +193,7 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
                     }
                 }
             }
+            else -> DatabaseInspectorScreen(context, refreshKey, onRefresh)
         }
     }
 }
