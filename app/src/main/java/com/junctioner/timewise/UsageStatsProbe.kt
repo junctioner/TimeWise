@@ -138,7 +138,7 @@ class UsageStatsProbe(private val context: Context) {
         // over system events. Never expose a foreground app in that state.
         if (screenUnavailable) {
             foregroundPackage = null
-            latestType = "SCREEN_NOT_INTERACTIVE"
+            latestType = if (!power.isInteractive) "SCREEN_NON_INTERACTIVE" else "KEYGUARD_SHOWN"
             latestTime = now
             return ForegroundResult(
                 "屏幕关闭或锁屏", null, latestType, latestTime,
