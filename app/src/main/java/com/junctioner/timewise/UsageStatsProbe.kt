@@ -149,12 +149,12 @@ class UsageStatsProbe(private val context: Context) {
         return if (foregroundPackage.isNullOrBlank()) {
             ForegroundResult(
                 "无法确认前台应用（UNKNOWN）", null, latestType, latestTime,
-                rawPackageName, rawType, rawTime, eventCount
+                rawPackageName, rawType, rawTime, eventCount, orderedHistory
             )
         } else {
             ForegroundResult(
                 "根据最近使用事件推断", foregroundPackage, latestType, latestTime,
-                rawPackageName, rawType, rawTime, eventCount
+                rawPackageName, rawType, rawTime, eventCount, orderedHistory
             )
         }
     }
