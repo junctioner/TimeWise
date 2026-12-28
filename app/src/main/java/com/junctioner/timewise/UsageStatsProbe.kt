@@ -8,6 +8,12 @@ import android.content.Context
 import android.os.Build
 import android.os.PowerManager
 
+data class ForegroundRecord(
+    val packageName: String,
+    val eventType: String,
+    val timestamp: Long
+)
+
 data class ForegroundResult(
     val status: String,
     val packageName: String?,
@@ -16,7 +22,8 @@ data class ForegroundResult(
     val rawEventPackageName: String? = null,
     val rawEventType: String = "NO_EVENT",
     val rawEventTimeMillis: Long = 0L,
-    val eventsRead: Int = 0
+    val eventsRead: Int = 0,
+    val history: List<ForegroundRecord> = emptyList()
 ) {
     companion object {
         fun unavailable(reason: String) = ForegroundResult(reason, null, "UNKNOWN", 0L)
@@ -29,6 +36,7 @@ class UsageStatsProbe(private val context: Context) {
     private var foregroundPackage: String? = null
     private var latestType = "NO_FOREGROUND_EVENT"
     private var latestTime = 0L
+    private val foregroundHistory = linkedMapOf<String, ForegroundRecord>()
 
     @Synchronized
     fun readForeground(): ForegroundResult {
@@ -87,7 +95,32 @@ class UsageStatsProbe(private val context: Context) {
                     kind = mapEventKind(type),
                     timestamp = event.timeStamp
                 )
+
+                val kind = mapEventKind(type)
+                if ((kind == ProbeEventKind.ACTIVITY_RESUMED ||
+                        kind == ProbeEventKind.MOVE_TO_FOREGROUND) &&
+                    !packageName.isNullOrBlank()
+                ) {
+                    val record = ForegroundRecord(
+                        packageName = packageName,
+                        eventType = kind.name,
+                        timestamp = event.timeStamp
+                    )
+                    val key = "${record.timestamp}|${record.packageName}|${record.eventType}"
+                    foregroundHistory[key] = record
+                }
             }
+        }
+
+        // Replayed overlap events are deduplicated and sorted so delayed
+        // UsageEvents are inserted at their actual event time.
+        val orderedHistory = foregroundHistory.values
+            .sortedByDescending { it.timestamp }
+            .take(MAX_HISTORY_RECORDS)
+        foregroundHistory.clear()
+        orderedHistory.forEach { record ->
+            val key = "${record.timestamp}|${record.packageName}|${record.eventType}"
+            foregroundHistory[key] = record
         }
 
         val reduced = ForegroundEventReducer.reduce(
@@ -109,19 +142,19 @@ class UsageStatsProbe(private val context: Context) {
             latestTime = now
             return ForegroundResult(
                 "屏幕关闭或锁屏", null, latestType, latestTime,
-                rawPackageName, rawType, rawTime, eventCount
+                rawPackageName, rawType, rawTime, eventCount, orderedHistory
             )
         }
 
         return if (foregroundPackage.isNullOrBlank()) {
             ForegroundResult(
                 "无法确认前台应用（UNKNOWN）", null, latestType, latestTime,
-                rawPackageName, rawType, rawTime, eventCount
+                rawPackageName, rawType, rawTime, eventCount, orderedHistory
             )
         } else {
             ForegroundResult(
                 "根据最近使用事件推断", foregroundPackage, latestType, latestTime,
-                rawPackageName, rawType, rawTime, eventCount
+                rawPackageName, rawType, rawTime, eventCount, orderedHistory
             )
         }
     }
@@ -168,10 +201,12 @@ class UsageStatsProbe(private val context: Context) {
         foregroundPackage = null
         latestType = "NO_FOREGROUND_EVENT"
         latestTime = 0L
+        foregroundHistory.clear()
     }
 
     private companion object {
         const val INITIAL_LOOKBACK_MILLIS = 24L * 60L * 60L * 1000L
         const val QUERY_OVERLAP_MILLIS = 2L * 60L * 1000L
+        const val MAX_HISTORY_RECORDS = 100
     }
 }
