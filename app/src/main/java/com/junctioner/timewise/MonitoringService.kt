@@ -14,15 +14,17 @@ import com.junctioner.timewise.data.SessionEndReason
 import com.junctioner.timewise.limit.LimitOutcome
 import com.junctioner.timewise.data.TimeWiseDatabase
 import com.junctioner.timewise.timer.TimerCoordinator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 
 /**
  * M2 本地监控前台服务：周期性采集 M1 已验证的 UsageEvents 前台识别结果，
@@ -45,21 +47,42 @@ class MonitoringService : Service() {
         super.onCreate()
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
-        scope.launch {
+        // UNDISTPATCHED guarantees the coroutine enters its try/finally before
+        // onCreate returns, so cancellation always reaches the asynchronous cleanup.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 coordinator.restore()
                 while (isActive) {
                     try {
                         sampleOnce()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (t: Throwable) {
                         Log.e(TAG, "sampleOnce failed", t)
                         // 单次采样失败不得逃逸到线程顶层，下一轮继续；无法确认区间不计入。
                     }
                     delay(SAMPLE_INTERVAL_MILLIS)
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (t: Throwable) {
                 Log.e(TAG, "monitor loop stopped", t)
-                // 子线程未捕获异常会杀进程，此处兜底。
+            } finally {
+                // Service callbacks run on the main thread. Do not block on a
+                // potentially slow UsageEvents query or Room transaction there.
+                // The monitor job owns coordinator/DB cleanup after its last sample.
+                withContext(NonCancellable + Dispatchers.IO) {
+                    try {
+                        coordinator.onMonitorInterrupted(SessionEndReason.MONITOR_DISABLED)
+                    } catch (_: Throwable) {
+                        // If compensation fails, restore() closes the persisted active row on restart.
+                    }
+                    try {
+                        database.close()
+                    } catch (_: Throwable) {
+                        Unit
+                    }
+                }
             }
         }
     }
@@ -69,27 +92,10 @@ class MonitoringService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        // Cancel first, then join the monitor job before touching TimerCoordinator
-        // or closing Room. Cancellation alone is asynchronous: without the join,
-        // an in-flight sample transaction could race the shutdown interruption.
+        // Cancellation is asynchronous. The monitor coroutine's NonCancellable
+        // finally block serializes shutdown settlement after any in-flight sample,
+        // then closes Room without blocking the service main thread.
         scope.cancel()
-        runBlocking(Dispatchers.IO) {
-            try {
-                scope.coroutineContext[Job]?.join()
-            } catch (_: Throwable) {
-                // Continue shutdown; the persisted active row is recovered on next start.
-            }
-            try {
-                coordinator.onMonitorInterrupted(SessionEndReason.MONITOR_DISABLED)
-            } catch (_: Throwable) {
-                // 服务销毁时的补偿写入失败不应导致崩溃；进程重启由 restore() 兜底。
-            }
-            try {
-                database.close()
-            } catch (_: Throwable) {
-                Unit
-            }
-        }
         super.onDestroy()
     }
 
