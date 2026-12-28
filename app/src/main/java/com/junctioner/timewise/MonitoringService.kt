@@ -97,9 +97,9 @@ class MonitoringService : Service() {
         val wasLost = permissionLost
         permissionLost = false
 
-        // UsageEvents timestamps describe transitions, not state expiry. Keep a
-        // retained foreground package alive; if its transition is old, anchor
-        // this process's first confirmation at now instead of backfilling time.
+        // UsageEvents timestamps describe transitions, not state expiry. Confirm
+        // every retained foreground package at the current sample time so a
+        // long-lived app stays active and daily cycle boundaries are not delayed.
         val state = ForegroundStatePolicy.resolve(
             packageName = result.packageName,
             eventType = result.eventType,
