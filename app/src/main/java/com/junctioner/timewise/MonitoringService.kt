@@ -97,15 +97,16 @@ class MonitoringService : Service() {
         val wasLost = permissionLost
         permissionLost = false
 
-        // 权限恢复或事件时间戳过旧时，不得把历史时刻当作当前前台确认：
-        // 本轮先关闭计时，下一轮以新近事件重新确认后才开始计时（PRD 2.2 / 6.3）。
-        val state = if (wasLost || result.eventTimeMillis <= 0L ||
-            now - result.eventTimeMillis > STALE_EVENT_TOLERANCE_MILLIS
-        ) {
-            ForegroundState(null, "NO_FOREGROUND_EVENT", now)
-        } else {
-            ForegroundState(result.packageName, result.eventType, result.eventTimeMillis)
-        }
+        // UsageEvents timestamps describe transitions, not state expiry. Keep a
+        // retained foreground package alive; if its transition is old, anchor
+        // this process's first confirmation at now instead of backfilling time.
+        val state = ForegroundStatePolicy.resolve(
+            packageName = result.packageName,
+            eventType = result.eventType,
+            eventTimeMillis = result.eventTimeMillis,
+            nowMillis = now,
+            permissionWasLost = wasLost
+        )
         val outcome = coordinator.onForegroundState(state)
         checkLimitReached(outcome)
     }
@@ -178,6 +179,5 @@ class MonitoringService : Service() {
         const val NOTIFICATION_ID = 1001
         const val LIMIT_REACHED_NOTIFICATION_ID = 1002
         const val SAMPLE_INTERVAL_MILLIS = 2_000L
-        const val STALE_EVENT_TOLERANCE_MILLIS = 120_000L
     }
 }
