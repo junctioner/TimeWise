@@ -14,6 +14,9 @@ interface ManagedAppDao {
     @Query("SELECT * FROM managed_apps WHERE management_status = 'ACTIVE' ORDER BY package_name")
     suspend fun listActive(): List<ManagedAppEntity>
 
+    @Query("SELECT * FROM managed_apps ORDER BY app_label COLLATE NOCASE, package_name")
+    suspend fun listAll(): List<ManagedAppEntity>
+
     @Upsert
     suspend fun upsert(entity: ManagedAppEntity)
 }
