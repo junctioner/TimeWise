@@ -44,8 +44,10 @@ class ForegroundTimerEngine(
         resetMinute: Int = 0
     ): List<TimerDecision> {
         val decisions = mutableListOf<TimerDecision>()
-        val wallMs = state.eventTimeMillis.takeIf { it > 0L } ?: clock.wallClockMs()
-        val elapsedMs = clock.elapsedRealtimeMs()
+        val sampleWallMs = clock.wallClockMs()
+        val sampleElapsedMs = clock.elapsedRealtimeMs()
+        val wallMs = state.eventTimeMillis.takeIf { it > 0L } ?: sampleWallMs
+        val elapsedMs = alignedElapsedMs(wallMs, sampleWallMs, sampleElapsedMs)
         val boundary = CycleKeys.boundaryOf(wallMs, resetHour, resetMinute)
 
         val previousCycle = currentCycleId
@@ -56,7 +58,7 @@ class ForegroundTimerEngine(
                     closeSegment(
                         segment = it,
                         endWallMs = boundary.cycleStartMs,
-                        endElapsedMs = elapsedMs,
+                        endElapsedMs = alignedElapsedMs(boundary.cycleStartMs, sampleWallMs, sampleElapsedMs),
                         reason = SessionEndReason.CYCLE_BOUNDARY,
                         status = SessionEndStatus.VALID,
                         resetHour = resetHour,
@@ -165,6 +167,20 @@ class ForegroundTimerEngine(
         currentCycleId = null
     }
 
+    /**
+     * 将事件墙上时刻对齐到单调时钟：UsageEvents 是历史事件，采样可能延迟；
+     * 若直接用采样时刻的 elapsedRealtime 作为会话终点，会把延迟区间错误计入前台时长。
+     * 差值仍由单调时钟提供，墙上时钟只用于确定事件滞后量，且滞后上限受控。
+     */
+    private fun alignedElapsedMs(
+        eventWallMs: Long,
+        sampleWallMs: Long,
+        sampleElapsedMs: Long
+    ): Long {
+        val lag = (sampleWallMs - eventWallMs).coerceIn(0L, MAX_EVENT_LAG_MILLIS)
+        return (sampleElapsedMs - lag).coerceAtLeast(0L)
+    }
+
     private fun closeSegment(
         segment: ActiveSegment,
         endWallMs: Long,
@@ -191,6 +207,11 @@ class ForegroundTimerEngine(
             cycleStartMs = boundary.cycleStartMs,
             cycleEndMs = boundary.cycleEndMs
         )
+    }
+
+    private companion object {
+        /** 超过该滞后量的事件由服务层按状态不明处理，不参与时长对齐。 */
+        const val MAX_EVENT_LAG_MILLIS = 120_000L
     }
 
     private fun reasonFor(state: ForegroundState): SessionEndReason = when (state.eventType) {

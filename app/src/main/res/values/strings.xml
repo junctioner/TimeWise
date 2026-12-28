@@ -2,4 +2,8 @@
 <resources>
     <string name="app_name">专注时光</string>
     <string name="accessibility_service_description">仅用于识别前台应用包名和应用切换状态，不读取其他应用的屏幕文字或内容。</string>
+    <string name="monitor_channel_name">专注时光监控</string>
+    <string name="monitor_channel_description">本地前台使用计时服务通知，不联网、不读取其他应用内容。</string>
+    <string name="monitor_notification_title">专注时光正在本地计时</string>
+    <string name="monitor_notification_text">仅统计已生效受控应用的有效前台使用时间。</string>
 </resources>

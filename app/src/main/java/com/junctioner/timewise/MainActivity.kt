@@ -22,6 +22,7 @@ class MainActivity : ComponentActivity() {
     private val refreshKey = mutableStateOf(0)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        startForegroundService(Intent(this, MonitoringService::class.java))
         setContent {
             MaterialTheme {
                 Surface(Modifier.fillMaxSize()) {

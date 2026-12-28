@@ -129,7 +129,7 @@ class ForegroundTimerEngineTest {
         assertEquals(SessionEndReason.CYCLE_BOUNDARY, close.reason)
         assertEquals(SessionEndStatus.VALID, close.status)
         assertEquals("2026-12-28", close.segment.cycleId)
-        assertEquals(10L, close.elapsedSeconds)
+        assertEquals(9L, close.elapsedSeconds)
         val open = decisions[2] as TimerDecision.OpenSession
         assertEquals("2026-12-29", open.segment.cycleId)
         assertEquals(10_000L, open.segment.startElapsedMs)
@@ -177,6 +177,24 @@ class ForegroundTimerEngineTest {
         val negative = (engine.interrupt(SessionEndReason.PROCESS_RESTART)[0] as TimerDecision.CloseSession).close
         assertEquals(0L, negative.elapsedSeconds)
         assertEquals(100L, negative.endElapsedMs)
+    }
+
+    @Test
+    fun delayedSamplingDoesNotInflateDuration() {
+        val startWall = dayStartMillis("2026-12-28")
+        val clock = FixedClock(elapsedMs = 1_000L, wallMs = startWall)
+        val engine = engine(clock)
+        engine.process(state("com.example.managed", timeMillis = startWall))
+
+        // 事件发生在 5 秒后，但采样延迟到 30 秒后；单调时钟同步前进 30 秒。
+        val eventWall = startWall + 5_000L
+        clock.wallMs = startWall + 30_000L
+        clock.elapsedMs = 31_000L
+        val decisions = engine.process(state("com.huawei.android.launcher", timeMillis = eventWall))
+
+        val close = (decisions[0] as TimerDecision.CloseSession).close
+        assertEquals(5L, close.elapsedSeconds)
+        assertEquals(6_000L, close.endElapsedMs)
     }
 
     @Test
