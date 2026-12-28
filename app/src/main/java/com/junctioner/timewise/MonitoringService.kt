@@ -47,7 +47,7 @@ class MonitoringService : Service() {
         super.onCreate()
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
-        // UNDISTPATCHED guarantees the coroutine enters its try/finally before
+        // UNDISPATCHED guarantees the coroutine enters its try/finally before
         // onCreate returns, so cancellation always reaches the asynchronous cleanup.
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
