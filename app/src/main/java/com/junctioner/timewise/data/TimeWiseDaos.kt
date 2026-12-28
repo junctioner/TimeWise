@@ -61,6 +61,9 @@ interface ExtraAuthorizationDao {
 
     @Query("SELECT * FROM extra_authorizations WHERE cycle_id = :cycleId AND authorization_status = 'ACTIVE'")
     suspend fun listActiveForCycle(cycleId: String): List<ExtraAuthorizationEntity>
+
+    @Query("SELECT * FROM extra_authorizations WHERE cycle_id <> :cycleId AND authorization_status = 'ACTIVE'")
+    suspend fun listActiveOutsideCycle(cycleId: String): List<ExtraAuthorizationEntity>
 }
 
 @Dao

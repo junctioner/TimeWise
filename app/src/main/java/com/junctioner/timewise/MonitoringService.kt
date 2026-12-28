@@ -8,7 +8,10 @@ import android.app.Service
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
+import com.junctioner.timewise.data.OverLimitStatus
 import com.junctioner.timewise.data.SessionEndReason
+import com.junctioner.timewise.limit.LimitOutcome
 import com.junctioner.timewise.data.TimeWiseDatabase
 import com.junctioner.timewise.timer.TimerCoordinator
 import kotlinx.coroutines.CoroutineScope
@@ -34,6 +37,8 @@ class MonitoringService : Service() {
     private val coordinator by lazy { TimerCoordinator(database) }
     private val probe by lazy { UsageStatsProbe(this) }
     private var permissionLost = false
+    private var notifiedCycleId: String? = null
+    private val notifiedPackages = mutableSetOf<String>()
 
     override fun onCreate() {
         super.onCreate()
@@ -45,12 +50,14 @@ class MonitoringService : Service() {
                 while (isActive) {
                     try {
                         sampleOnce()
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "sampleOnce failed", t)
                         // 单次采样失败不得逃逸到线程顶层，下一轮继续；无法确认区间不计入。
                     }
                     delay(SAMPLE_INTERVAL_MILLIS)
                 }
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                Log.e(TAG, "monitor loop stopped", t)
                 // 子线程未捕获异常会杀进程，此处兜底。
             }
         }
@@ -99,7 +106,40 @@ class MonitoringService : Service() {
         } else {
             ForegroundState(result.packageName, result.eventType, result.eventTimeMillis)
         }
-        coordinator.onForegroundState(state)
+        val outcome = coordinator.onForegroundState(state)
+        checkLimitReached(outcome)
+    }
+
+    /** 达到每日限额且无可用延长时，每周期每应用提醒一次（PRD 3.1 普通限制）。 */
+    private fun checkLimitReached(outcome: LimitOutcome?) {
+        if (outcome == null || outcome.evaluation.status != OverLimitStatus.LIMIT_REACHED) return
+        val cycleId = outcome.cycleId
+        if (cycleId != notifiedCycleId) {
+            notifiedCycleId = cycleId
+            notifiedPackages.clear()
+        }
+        if (notifiedPackages.add(outcome.packageName)) {
+            notifyLimitReached()
+        }
+    }
+
+    private fun notifyLimitReached() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this, 1, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setContentTitle(getString(R.string.limit_reached_notification_title))
+            .setContentText(getString(R.string.limit_reached_notification_text))
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .build()
+        getSystemService(NotificationManager::class.java)
+            .notify(LIMIT_REACHED_NOTIFICATION_ID, notification)
     }
 
     private fun createNotificationChannel() {
@@ -133,8 +173,10 @@ class MonitoringService : Service() {
     }
 
     private companion object {
+        const val TAG = "TimeWiseMonitor"
         const val CHANNEL_ID = "timewise_monitor"
         const val NOTIFICATION_ID = 1001
+        const val LIMIT_REACHED_NOTIFICATION_ID = 1002
         const val SAMPLE_INTERVAL_MILLIS = 2_000L
         const val STALE_EVENT_TOLERANCE_MILLIS = 120_000L
     }

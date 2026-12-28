@@ -3,14 +3,14 @@ package com.junctioner.timewise.timer
 import androidx.room.withTransaction
 import com.junctioner.timewise.ForegroundState
 import com.junctioner.timewise.SystemUiPackagePolicy
-import com.junctioner.timewise.data.DailyStatisticEntity
 import com.junctioner.timewise.data.MonotonicBasis
-import com.junctioner.timewise.data.OverLimitStatus
 import com.junctioner.timewise.data.SessionEndReason
 import com.junctioner.timewise.data.SessionEndStatus
 import com.junctioner.timewise.data.TimeWiseDatabase
 import com.junctioner.timewise.data.TimeWiseSettingsFormat
 import com.junctioner.timewise.data.UsageSessionEntity
+import com.junctioner.timewise.limit.LimitManager
+import com.junctioner.timewise.limit.LimitOutcome
 
 /**
  * 计时引擎与 Room 的桥接层：所有会话写入与统计累加在同一数据库事务内完成。
@@ -27,6 +27,14 @@ class TimerCoordinator(
     private val resetHourProvider: () -> Int = { TimeWiseSettingsFormat.DEFAULT_DAILY_RESET_HOUR },
     private val resetMinuteProvider: () -> Int = { TimeWiseSettingsFormat.DEFAULT_DAILY_RESET_MINUTE }
 ) {
+    val limitManager: LimitManager = LimitManager(
+        managedAppDao = database.managedAppDao(),
+        limitRuleDao = database.limitRuleDao(),
+        extraAuthorizationDao = database.extraAuthorizationDao(),
+        dailyStatisticDao = database.dailyStatisticDao(),
+        runInTransaction = { block -> database.withTransaction(block) }
+    )
+
     private val eligibilitySnapshot = LinkedHashMap<String, String>()
     private val engine = ForegroundTimerEngine(
         clock = clock,
@@ -61,11 +69,11 @@ class TimerCoordinator(
         engine.reset()
     }
 
-    /** 处理一次前台状态更新并落库。 */
-    suspend fun onForegroundState(state: ForegroundState) {
+    /** 处理一次前台状态更新并落库；返回本次有效前台结算产生的限额结果（若有）。 */
+    suspend fun onForegroundState(state: ForegroundState): LimitOutcome? {
         refreshEligibility()
         val decisions = engine.process(state, resetHourProvider(), resetMinuteProvider())
-        apply(decisions)
+        return apply(decisions)
     }
 
     /** 监控中断（权限撤销、服务停止、用户关闭监控）时关闭当前会话为 INVALID。 */
@@ -82,80 +90,61 @@ class TimerCoordinator(
         }
     }
 
-    private suspend fun apply(decisions: List<TimerDecision>) {
-        if (decisions.isEmpty()) return
+    private suspend fun apply(decisions: List<TimerDecision>): LimitOutcome? {
+        if (decisions.isEmpty()) return null
         var nextActiveSessionId = activeSessionId
-        database.withTransaction {
-            for (decision in decisions) {
-                when (decision) {
-                    is TimerDecision.OpenSession -> {
-                        val segment = decision.segment
-                        val entity = UsageSessionEntity(
-                            packageName = segment.packageName,
-                            cycleId = segment.cycleId,
-                            sessionStartMs = segment.startWallMs,
-                            monotonicBasis = MonotonicBasis(
-                                startElapsedMs = segment.startElapsedMs,
-                                endElapsedMs = null,
-                                accumulatedSeconds = segment.accumulatedSeconds
-                            ).encode()
-                        )
-                        nextActiveSessionId = database.usageSessionDao().insert(entity)
-                    }
-
-                    is TimerDecision.CloseSession -> {
-                        val close = decision.close
-                        val entity = UsageSessionEntity(
-                            sessionId = nextActiveSessionId ?: 0L,
-                            packageName = close.segment.packageName,
-                            cycleId = close.segment.cycleId,
-                            sessionStartMs = close.segment.startWallMs,
-                            sessionEndMs = close.endWallMs,
-                            monotonicBasis = MonotonicBasis(
-                                startElapsedMs = close.segment.startElapsedMs,
-                                endElapsedMs = close.endElapsedMs,
-                                accumulatedSeconds = close.segment.accumulatedSeconds
-                            ).encode(),
-                            endReason = close.reason,
-                            endStatus = close.status
-                        )
-                        if (entity.sessionId == 0L) {
-                            database.usageSessionDao().insert(entity)
-                        } else {
-                            database.usageSessionDao().update(entity)
-                        }
-                        nextActiveSessionId = null
-                        if (close.status == SessionEndStatus.VALID && close.elapsedSeconds > 0L) {
-                            addEffectiveSeconds(close)
-                        }
-                    }
-
-                    is TimerDecision.CycleChanged,
-                    TimerDecision.None -> Unit
+        var outcome: LimitOutcome? = null
+        limitManager.transact {
+            // 顺序：先结算上一周期有效会话（含延长消耗），再切换周期（授权过期、次日限额生效），最后开启新会话。
+            for (decision in decisions.filterIsInstance<TimerDecision.CloseSession>()) {
+                val close = decision.close
+                val entity = UsageSessionEntity(
+                    sessionId = nextActiveSessionId ?: 0L,
+                    packageName = close.segment.packageName,
+                    cycleId = close.segment.cycleId,
+                    sessionStartMs = close.segment.startWallMs,
+                    sessionEndMs = close.endWallMs,
+                    monotonicBasis = MonotonicBasis(
+                        startElapsedMs = close.segment.startElapsedMs,
+                        endElapsedMs = close.endElapsedMs,
+                        accumulatedSeconds = close.segment.accumulatedSeconds
+                    ).encode(),
+                    endReason = close.reason,
+                    endStatus = close.status
+                )
+                if (entity.sessionId == 0L) {
+                    database.usageSessionDao().insert(entity)
+                } else {
+                    database.usageSessionDao().update(entity)
                 }
+                nextActiveSessionId = null
+                if (close.status == SessionEndStatus.VALID && close.elapsedSeconds > 0L) {
+                    outcome = LimitOutcome(
+                        cycleId = close.segment.cycleId,
+                        packageName = close.segment.packageName,
+                        evaluation = limitManager.applyValidUsageInTransaction(close)
+                    )
+                }
+            }
+            for (decision in decisions.filterIsInstance<TimerDecision.CycleChanged>()) {
+                limitManager.onCycleChangedInTransaction(decision.boundary.cycleId)
+            }
+            for (decision in decisions.filterIsInstance<TimerDecision.OpenSession>()) {
+                val segment = decision.segment
+                val entity = UsageSessionEntity(
+                    packageName = segment.packageName,
+                    cycleId = segment.cycleId,
+                    sessionStartMs = segment.startWallMs,
+                    monotonicBasis = MonotonicBasis(
+                        startElapsedMs = segment.startElapsedMs,
+                        endElapsedMs = null,
+                        accumulatedSeconds = segment.accumulatedSeconds
+                    ).encode()
+                )
+                nextActiveSessionId = database.usageSessionDao().insert(entity)
             }
         }
         activeSessionId = nextActiveSessionId
-    }
-
-    private suspend fun addEffectiveSeconds(close: SessionClose) {
-        val statDao = database.dailyStatisticDao()
-        val existing = statDao.get(close.segment.cycleId, close.segment.packageName)
-        val appliedLimit = existing?.appliedLimitSeconds
-            ?: database.limitRuleDao().get(close.segment.packageName)?.activeLimitSeconds
-            ?: 0L
-        statDao.upsert(
-            DailyStatisticEntity(
-                cycleId = close.segment.cycleId,
-                cycleStartMs = close.cycleStartMs,
-                cycleEndMs = close.cycleEndMs,
-                packageName = close.segment.packageName,
-                totalEffectiveSeconds = (existing?.totalEffectiveSeconds ?: 0L) + close.elapsedSeconds,
-                appliedLimitSeconds = appliedLimit,
-                overLimitStatus = existing?.overLimitStatus ?: OverLimitStatus.WITHIN_LIMIT,
-                summaryData = existing?.summaryData
-                    ?: "{\"extensionCount\":0,\"extensionConsumedSeconds\":0}"
-            )
-        )
+        return outcome
     }
 }
