@@ -60,8 +60,11 @@ class TimerCoordinator(
             if (active != null) {
                 val nowElapsed = clock.elapsedRealtimeMs()
                 val decoded = runCatching { MonotonicBasis.decode(active.monotonicBasis) }.getOrNull()
+                // The process boundary makes the unobserved interval invalid.
+                // Preserve only the previously accumulated basis; never extend it
+                // to the current elapsedRealtime, which would include downtime.
                 val invalidBasis = decoded?.copy(
-                    endElapsedMs = maxOf(decoded.startElapsedMs, nowElapsed)
+                    endElapsedMs = decoded.startElapsedMs
                 ) ?: MonotonicBasis(
                     startElapsedMs = nowElapsed,
                     endElapsedMs = nowElapsed,
