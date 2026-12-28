@@ -106,7 +106,6 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
             try {
                 withContext(Dispatchers.IO) {
                     val now = System.currentTimeMillis()
-                    val today = LocalDate.now().format(dateFormatter)
                     val entity = if (existing?.managementStatus == ManagementStatus.ACTIVE) {
                         existing.copy(managementStatus = ManagementStatus.REMOVED)
                     } else {
@@ -244,7 +243,7 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
                         )
                         Text("应用数量：${apps.size}", style = MaterialTheme.typography.bodySmall)
                         Text(
-                            加入管理后从次日开始统计和限制；移除管理不会删除已有历史记录。",
+                            "加入管理后从次日开始统计和限制；移除管理不会删除已有历史记录。",
                             style = MaterialTheme.typography.bodySmall
                         )
                         OutlinedButton(onClick = onRefresh) {
