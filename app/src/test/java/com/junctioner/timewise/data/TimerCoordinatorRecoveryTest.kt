@@ -79,4 +79,67 @@ class TimerCoordinatorRecoveryTest {
             }
         }
     }
+
+    @Test
+    fun m2SessionCycleRolloverDoesNotApplyM3LimitRulesOrWriteLimitStatistics(): Unit {
+        runBlocking {
+            val database = TimeWiseDatabase.build(context)
+            try {
+                val zone = ZoneId.systemDefault()
+                val firstDay = LocalDate.now().minusDays(1)
+                val nextDay = firstDay.plusDays(1)
+                val firstWall = firstDay.atTime(23, 59)
+                    .atZone(zone).toInstant().toEpochMilli()
+                val nextWall = nextDay.atTime(0, 1)
+                    .atZone(zone).toInstant().toEpochMilli()
+                var wallNow = firstWall
+                var elapsedNow = 10_000L
+                val cycle1 = firstDay.toString()
+                val cycle2 = nextDay.toString()
+                database.managedAppDao().upsert(
+                    ManagedAppEntity(
+                        packageName = "test.package",
+                        appLabel = "Test",
+                        addedAtMs = firstWall,
+                        effectiveFromDate = cycle1
+                    )
+                )
+                database.limitRuleDao().upsert(
+                    LimitRuleEntity(
+                        packageName = "test.package",
+                        activeLimitSeconds = 60L,
+                        pendingLimitSeconds = 120L,
+                        pendingEffectiveDate = cycle2,
+                        createdAtMs = firstWall,
+                        updatedAtMs = firstWall
+                    )
+                )
+                val clock = object : TimerClock {
+                    override fun elapsedRealtimeMs(): Long = elapsedNow
+                    override fun wallClockMs(): Long = wallNow
+                }
+                val coordinator = TimerCoordinator(database, clock)
+                coordinator.onForegroundState(
+                    ForegroundState("test.package", "ACTIVITY_RESUMED", firstWall)
+                )
+                wallNow = nextWall
+                elapsedNow += 120_000L
+                coordinator.onForegroundState(
+                    ForegroundState(null, "NO_FOREGROUND_EVENT", nextWall)
+                )
+
+                val closed = database.usageSessionDao()
+                    .listForCycleAndPackage(cycle1, "test.package")
+                    .single()
+                assertEquals(SessionEndStatus.VALID, closed.endStatus)
+                assertNull(database.dailyStatisticDao().get(cycle1, "test.package"))
+                val unchangedRule = database.limitRuleDao().get("test.package")
+                assertEquals(120L, unchangedRule?.pendingLimitSeconds)
+                assertEquals(cycle2, unchangedRule?.pendingEffectiveDate)
+                assertEquals(60L, unchangedRule?.activeLimitSeconds)
+            } finally {
+                database.close()
+            }
+        }
+    }
 }
