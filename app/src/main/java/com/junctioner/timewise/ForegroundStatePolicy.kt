@@ -18,9 +18,12 @@ internal object ForegroundStatePolicy {
         nowMillis: Long,
         permissionWasLost: Boolean
     ): ForegroundState {
-        if (permissionWasLost || packageName.isNullOrBlank() || eventTimeMillis <= 0L) {
+        if (permissionWasLost || eventTimeMillis <= 0L) {
             return ForegroundState(null, "NO_FOREGROUND_EVENT", nowMillis)
         }
-        return ForegroundState(packageName, eventType, nowMillis)
+        // A missing package can still carry a meaningful terminal event such as
+        // SCREEN_NON_INTERACTIVE, KEYGUARD_SHOWN, or ACTIVITY_PAUSED. Preserve it
+        // so the timer records the correct interruption reason.
+        return ForegroundState(packageName?.takeUnless { it.isBlank() }, eventType, nowMillis)
     }
 }
