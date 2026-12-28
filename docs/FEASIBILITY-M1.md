@@ -1,6 +1,6 @@
 # TimeWise V1.0 — 技术可行性核查与 M1 验证计划
 
-> 状态：PCT-AL10（Android 10 / API 29）核心前台识别、授权撤销/恢复、桌面/系统设置、锁屏/息屏/亮屏/解锁、快捷设置独立展开、系统权限弹窗均已 10/10 可重复验证通过；后台待机完成 14 分钟实测（小时级未覆盖）。分屏/多窗口 10/10 实测暴露的 UNKNOWN 降级缺口已按批准修复，23/23 单测通过并完成 5 轮正常切换 + 5 轮真实分屏复测，见第 10.12 节。画中画 1 次探测未能建立真实小窗，仍无实测结论；API 26–28 与小时级待机仍暂缓。M1 全量未宣告完成，未进入 M2。
+> 状态：PCT-AL10（Android 10 / API 29）核心前台识别、授权撤销/恢复、桌面/系统设置、锁屏/息屏/亮屏/解锁、快捷设置独立展开、系统权限弹窗均已 10/10 可重复验证通过；后台待机完成 14 分钟实测（小时级未覆盖）。分屏/多窗口 10/10 实测暴露的 UNKNOWN 降级缺口已按批准修复，23/23 单测通过并完成 5 轮正常切换 + 5 轮真实分屏复测，见第 10.12 节。画中画 1 次探测未能建立真实小窗，仍无实测结论；API 26–28 与小时级待机仍暂缓。剩余待办清单见第 10.14 节。M1 全量未宣告完成，未进入 M2。
 > 范围：只核查 PRD 已确认的核心能力；前台识别技术路线已按用户确认改为 UsageStatsManager。
 
 ## 1. 初步结论
@@ -241,3 +241,19 @@
   4. YouTube VIEW intent 打开视频链接并按 Home：Activity 带 `supportsEnterPipOnTaskSwitch: true`，但 `dumpsys media_session` 无 `state=PLAYING`（视频未播放），按 Home 后仅 youtube PAUSED → launcher RESUMED，未进入 PiP。
 - 判定：**未能建立真实画中画窗口，PiP 仍无实测结论**。10:29:21 launcher RESUMED → 10:29:44 himovie RESUMED（间隔 23 秒、launcher 未 PAUSED）的事件序列因无法确认对应真实 PiP 小窗，不作为有效 PiP 证据；仅作为「超过 5 秒歧义窗口后迟到 RESUMED」的观察记录，不据此改动状态机。
 - 设备恢复：`GET_USAGE_STATS: allow`、`split_screen_mode=0`、`float_task_state=0`、`screen_off_timeout=300000ms`；临时撤销的 `com.huawei.camera` CAMERA 与 `com.baidu.BaiduMap` 定位权限均已恢复原值（含 flags）；A 节 10 轮补测结束后同样核对并恢复上述状态。
+
+### 10.14 M1 剩余待办清单（2026-12-28）
+
+按第 6 节「每项至少重复 10 次并记录设备型号、Android 版本、授权状态和事件时间」与 AGENTS.md 完成定义整理。三项均为**暂缓验证**，不是「通过」；未实测不得推断安全。本清单仅为待办整理，不构成阶段推进授权，进入 M2 仍需用户明确批准。
+
+| # | 待办项 | 当前状态与证据 | 所需测试环境 / 条件 | 验证内容与通过口径 |
+|---|---|---|---|---|
+| 1 | 画中画（PiP）前台边界实测 ≥10 轮 | 暂缓验证；0 轮有效实测。10.13 B 四条路径（华为视频本地播放 + Home、`--windowingMode 2`、最近任务悬浮窗、YouTube + Home）均未建立 PINNED 小窗 | 可稳定进入标准 Android PiP（`WINDOWING_MODE_PINNED`）且能实际播放媒体的应用与环境；当前设备 YouTube 无可用视频播放、华为视频未进入 PINNED。若需自建可调用 `enterPictureInPictureMode()` 的测试应用，须用户先批准 | 记录进入/处于/退出 PiP 时的 `UsageEvents` 边界（是否 PAUSED/RESUMED/并发恢复）与探针输出；状态不明即 UNKNOWN / 暂停，不推断归属、不补计；≥10 次可重复解释。若暴露缺口，须先批准修复状态机 |
+| 2 | API 26–28 与 API 29+ 事件类型差异实测 | 暂缓验证；仅覆盖 PCT-AL10 / API 29（`ACTIVITY_RESUMED=1`、`ACTIVITY_PAUSED=2`、`ACTIVITY_STOPPED=23` 映射为 OTHER） | Android 8.0（API 26）、8.1（API 27）、9（API 28）真机，安装同版 M1 APK 并手动授予 Usage Access；不能用 API 29 或模拟器替代 | 逐版本核对 `MOVE_TO_FOREGROUND` / `MOVE_TO_BACKGROUND` 映射、屏幕与锁屏事件、并发恢复判定、授权撤销/恢复、桌面与系统设置切换；每台设备 ≥10 次可重复记录，差异须闭环解释 |
+| 3 | 小时级后台待机实测 | 暂缓验证；已完成 14 分 28 秒熄屏待机（10.11：进程存活、授权保持、事件无断档），小时级未覆盖 | 目标设备保持 `GET_USAGE_STATS: allow`，探针前台启动后熄屏连续待机 ≥1 小时，不执行 `am force-stop`；测试前临时延长 `screen_off_timeout`，结束后恢复 300000；结束时由用户手动解锁后读取探针 UI（避免锁屏密码尝试次数耗尽） | 定时采样 `pidof`、`appops get`、`dumpsys deviceidle`、`dumpsys usagestats`（采样点 ≥10 次），核对进程存活/回收恢复、权限保持、事件是否断档、无错误前台归属、解锁后状态恢复 |
+
+共同约束：
+
+- 每项须记录设备型号、Android 版本、授权状态与事件时间；构建成功不等于设备实测通过。
+- 实测若暴露代码缺口，按 AGENTS.md 先报告并获用户批准后再改动；不得为通过验证放宽 UNKNOWN / 暂停与不推断归属的保守规则。
+- 三项未闭环前，M1 全量不宣告完成；通知栏/控制中心/输入法已按用户决定不作为待处理项（见 10.3、10.10）。
