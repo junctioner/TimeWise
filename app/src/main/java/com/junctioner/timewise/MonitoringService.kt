@@ -43,6 +43,7 @@ class MonitoringService : Service() {
         super.onCreate()
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
+        MonitorHealthStore.markServiceStarted(this)
         // UNDISPATCHED guarantees the coroutine enters its try/finally before
         // onCreate returns, so cancellation always reaches the asynchronous cleanup.
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -56,6 +57,7 @@ class MonitoringService : Service() {
                         throw cancelled
                     } catch (t: Throwable) {
                         Log.e(TAG, "sampleOnce failed", t)
+                        MonitorHealthStore.markSampleFailure(this@MonitoringService, t)
                         // 单次采样失败不得逃逸到线程顶层，下一轮继续；无法确认区间不计入。
                     }
                     delay(SAMPLE_INTERVAL_MILLIS)
@@ -71,6 +73,7 @@ class MonitoringService : Service() {
                 // The monitor job owns coordinator/DB cleanup after its last sample.
                 withContext(NonCancellable + Dispatchers.IO) {
                     try {
+                        MonitorHealthStore.markServiceStopped(this@MonitoringService)
                         coordinator.onMonitorInterrupted(SessionEndReason.MONITOR_DISABLED)
                     } catch (_: Throwable) {
                         // If compensation fails, restore() closes the persisted active row on restart.
@@ -109,6 +112,7 @@ class MonitoringService : Service() {
         val result = probe.readForeground()
         val now = System.currentTimeMillis()
         if (result.status == "未授权使用情况访问") {
+            MonitorHealthStore.markUnavailable(this, result.status)
             if (!permissionLost) {
                 permissionLost = true
                 coordinator.onMonitorInterrupted(SessionEndReason.MONITOR_UNAVAILABLE)
@@ -129,6 +133,7 @@ class MonitoringService : Service() {
             permissionWasLost = wasLost
         )
         coordinator.onForegroundState(state)
+        MonitorHealthStore.markSampleSuccess(this, result.packageName, result.eventType)
     }
 
     private fun createNotificationChannel() {
