@@ -1,17 +1,16 @@
 package com.junctioner.timewise
 
 /**
- * Converts the probe's retained foreground inference into a sample-safe state.
+ * Converts the probe's retained foreground inference into a sample-time state.
  *
- * UsageEvents timestamps identify transitions, not lease expirations: an app
- * can remain resumed for hours without another ACTIVITY_RESUMED event. When a
- * retained transition is old, preserve its inferred package but anchor the
- * first observation in this monitoring process to the current sample time so
- * an unobserved interval is never backfilled.
+ * UsageEvents timestamps identify transitions, not lease expirations. A resumed
+ * app may remain foreground for hours without another ACTIVITY_RESUMED event.
+ * Therefore a known retained package is confirmed at each monitoring sample.
+ * This also makes daily cycle changes follow the current sample rather than an
+ * old resume timestamp. Unknown states and permission recovery never reuse a
+ * previously inferred package.
  */
 internal object ForegroundStatePolicy {
-    const val STALE_TRANSITION_TOLERANCE_MILLIS = 120_000L
-
     fun resolve(
         packageName: String?,
         eventType: String,
@@ -22,12 +21,6 @@ internal object ForegroundStatePolicy {
         if (permissionWasLost || packageName.isNullOrBlank() || eventTimeMillis <= 0L) {
             return ForegroundState(null, "NO_FOREGROUND_EVENT", nowMillis)
         }
-
-        val effectiveTime = when {
-            eventTimeMillis > nowMillis -> nowMillis
-            nowMillis - eventTimeMillis > STALE_TRANSITION_TOLERANCE_MILLIS -> nowMillis
-            else -> eventTimeMillis
-        }
-        return ForegroundState(packageName, eventType, effectiveTime)
+        return ForegroundState(packageName, eventType, nowMillis)
     }
 }
