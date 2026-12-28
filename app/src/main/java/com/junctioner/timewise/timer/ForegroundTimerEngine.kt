@@ -248,6 +248,7 @@ class ForegroundTimerEngine(
         resetHour: Int,
         resetMinute: Int
     ): SessionClose {
+        val safeEndWall = maxOf(segment.startWallMs, endWallMs)
         val safeEndElapsed = maxOf(segment.startElapsedMs, endElapsedMs)
         val elapsedSeconds = MonotonicBasis(
             startElapsedMs = segment.startElapsedMs,
@@ -257,7 +258,7 @@ class ForegroundTimerEngine(
         val boundary = CycleKeys.boundaryOf(segment.startWallMs, resetHour, resetMinute)
         return SessionClose(
             segment = segment,
-            endWallMs = endWallMs,
+            endWallMs = safeEndWall,
             endElapsedMs = safeEndElapsed,
             reason = reason,
             status = status,
