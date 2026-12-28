@@ -30,6 +30,12 @@ data class ForegroundResult(
     }
 }
 
+/** Wall-clock rollback invalidates the UsageEvents query cursor and inferred state. */
+internal object UsageEventClockPolicy {
+    fun shouldResetCursor(lastQueryTimeMillis: Long, nowMillis: Long): Boolean =
+        lastQueryTimeMillis > 0L && nowMillis < lastQueryTimeMillis
+}
+
 /** Diagnostic-only UsageEvents inference. No other-app UI or content is accessed. */
 class UsageStatsProbe(private val context: Context) {
     private var lastQueryTime = 0L
@@ -52,6 +58,13 @@ class UsageStatsProbe(private val context: Context) {
         }
 
         val now = System.currentTimeMillis()
+        // UsageEvents timestamps use wall-clock time. If the device clock moves
+        // backwards, the previous query cursor can be later than 'now', producing
+        // an invalid query window and repeated sampling failures. Drop inferred
+        // state and rebuild from a bounded lookback instead of reusing stale state.
+        if (UsageEventClockPolicy.shouldResetCursor(lastQueryTime, now)) {
+            reset()
+        }
         val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
         val screenUnavailable = !power.isInteractive || keyguard.isKeyguardLocked
