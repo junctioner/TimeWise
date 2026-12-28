@@ -16,6 +16,7 @@ import com.junctioner.timewise.data.TimeWiseDatabase
 import com.junctioner.timewise.timer.TimerCoordinator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -68,8 +69,16 @@ class MonitoringService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        // Cancel first, then join the monitor job before touching TimerCoordinator
+        // or closing Room. Cancellation alone is asynchronous: without the join,
+        // an in-flight sample transaction could race the shutdown interruption.
         scope.cancel()
         runBlocking(Dispatchers.IO) {
+            try {
+                scope.coroutineContext[Job]?.join()
+            } catch (_: Throwable) {
+                // Continue shutdown; the persisted active row is recovered on next start.
+            }
             try {
                 coordinator.onMonitorInterrupted(SessionEndReason.MONITOR_DISABLED)
             } catch (_: Throwable) {
