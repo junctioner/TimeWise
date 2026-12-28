@@ -58,7 +58,7 @@ class ForegroundTimerEngine(
                     closeSegment(
                         segment = it,
                         endWallMs = boundary.cycleStartMs,
-                        endElapsedMs = alignedElapsedMs(boundary.cycleStartMs, sampleWallMs, sampleElapsedMs),
+                        endElapsedMs = alignedBoundaryElapsedMs(boundary.cycleStartMs, sampleWallMs, sampleElapsedMs),
                         reason = SessionEndReason.CYCLE_BOUNDARY,
                         status = SessionEndStatus.VALID,
                         resetHour = resetHour,
@@ -178,6 +178,20 @@ class ForegroundTimerEngine(
         sampleElapsedMs: Long
     ): Long {
         val lag = (sampleWallMs - eventWallMs).coerceIn(0L, MAX_EVENT_LAG_MILLIS)
+        return (sampleElapsedMs - lag).coerceAtLeast(0L)
+    }
+
+    /**
+     * A cycle boundary is an exact wall-clock instant, not a possibly stale UsageEvent.
+     * Do not cap this lag: if sampling resumes several minutes after midnight, the
+     * previous cycle must end at midnight rather than at the two-minute cutoff.
+     */
+    private fun alignedBoundaryElapsedMs(
+        boundaryWallMs: Long,
+        sampleWallMs: Long,
+        sampleElapsedMs: Long
+    ): Long {
+        val lag = (sampleWallMs - boundaryWallMs).coerceAtLeast(0L)
         return (sampleElapsedMs - lag).coerceAtLeast(0L)
     }
 
