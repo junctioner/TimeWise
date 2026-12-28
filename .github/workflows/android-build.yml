@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - fix/m1-history-on-main-20261228
   pull_request:
     branches:
       - main
@@ -18,10 +19,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
