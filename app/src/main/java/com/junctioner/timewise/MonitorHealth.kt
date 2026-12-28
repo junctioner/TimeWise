@@ -35,7 +35,7 @@ data class MonitorHealthSnapshot(
     val lastError: String?
 ) {
     fun isHealthy(nowElapsed: Long = SystemClock.elapsedRealtime()): Boolean =
-        serviceStarted && lastSampleAt > 0L &&
+        serviceStarted && lastError == null && lastSampleAt > 0L &&
             nowElapsed - lastSampleAt in 0..15_000L
 }
 
