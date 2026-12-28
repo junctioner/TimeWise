@@ -111,53 +111,53 @@ class TimerCoordinator(
         try {
             limitManager.transact {
                 // 顺序：先结算上一周期有效会话（含延长消耗），再切换周期（授权过期、次日限额生效），最后开启新会话。
-            for (decision in decisions.filterIsInstance<TimerDecision.CloseSession>()) {
-                val close = decision.close
-                val entity = UsageSessionEntity(
-                    sessionId = nextActiveSessionId ?: 0L,
-                    packageName = close.segment.packageName,
-                    cycleId = close.segment.cycleId,
-                    sessionStartMs = close.segment.startWallMs,
-                    sessionEndMs = close.endWallMs,
-                    monotonicBasis = MonotonicBasis(
-                        startElapsedMs = close.segment.startElapsedMs,
-                        endElapsedMs = close.endElapsedMs,
-                        accumulatedSeconds = close.segment.accumulatedSeconds
-                    ).encode(),
-                    endReason = close.reason,
-                    endStatus = close.status
-                )
-                if (entity.sessionId == 0L) {
-                    database.usageSessionDao().insert(entity)
-                } else {
-                    database.usageSessionDao().update(entity)
-                }
-                nextActiveSessionId = null
-                if (close.status == SessionEndStatus.VALID && close.elapsedSeconds > 0L) {
-                    outcome = LimitOutcome(
-                        cycleId = close.segment.cycleId,
+                for (decision in decisions.filterIsInstance<TimerDecision.CloseSession>()) {
+                    val close = decision.close
+                    val entity = UsageSessionEntity(
+                        sessionId = nextActiveSessionId ?: 0L,
                         packageName = close.segment.packageName,
-                        evaluation = limitManager.applyValidUsageInTransaction(close)
+                        cycleId = close.segment.cycleId,
+                        sessionStartMs = close.segment.startWallMs,
+                        sessionEndMs = close.endWallMs,
+                        monotonicBasis = MonotonicBasis(
+                            startElapsedMs = close.segment.startElapsedMs,
+                            endElapsedMs = close.endElapsedMs,
+                            accumulatedSeconds = close.segment.accumulatedSeconds
+                        ).encode(),
+                        endReason = close.reason,
+                        endStatus = close.status
                     )
+                    if (entity.sessionId == 0L) {
+                        database.usageSessionDao().insert(entity)
+                    } else {
+                        database.usageSessionDao().update(entity)
+                    }
+                    nextActiveSessionId = null
+                    if (close.status == SessionEndStatus.VALID && close.elapsedSeconds > 0L) {
+                        outcome = LimitOutcome(
+                            cycleId = close.segment.cycleId,
+                            packageName = close.segment.packageName,
+                            evaluation = limitManager.applyValidUsageInTransaction(close)
+                        )
+                    }
                 }
-            }
-            for (decision in decisions.filterIsInstance<TimerDecision.CycleChanged>()) {
-                limitManager.onCycleChangedInTransaction(decision.boundary.cycleId)
-            }
-            for (decision in decisions.filterIsInstance<TimerDecision.OpenSession>()) {
-                val segment = decision.segment
-                val entity = UsageSessionEntity(
-                    packageName = segment.packageName,
-                    cycleId = segment.cycleId,
-                    sessionStartMs = segment.startWallMs,
-                    monotonicBasis = MonotonicBasis(
-                        startElapsedMs = segment.startElapsedMs,
-                        endElapsedMs = null,
-                        accumulatedSeconds = segment.accumulatedSeconds
-                    ).encode()
-                )
-                nextActiveSessionId = database.usageSessionDao().insert(entity)
-            }
+                for (decision in decisions.filterIsInstance<TimerDecision.CycleChanged>()) {
+                    limitManager.onCycleChangedInTransaction(decision.boundary.cycleId)
+                }
+                for (decision in decisions.filterIsInstance<TimerDecision.OpenSession>()) {
+                    val segment = decision.segment
+                    val entity = UsageSessionEntity(
+                        packageName = segment.packageName,
+                        cycleId = segment.cycleId,
+                        sessionStartMs = segment.startWallMs,
+                        monotonicBasis = MonotonicBasis(
+                            startElapsedMs = segment.startElapsedMs,
+                            endElapsedMs = null,
+                            accumulatedSeconds = segment.accumulatedSeconds
+                        ).encode()
+                    )
+                    nextActiveSessionId = database.usageSessionDao().insert(entity)
+                }
             }
         } catch (t: Throwable) {
             // The engine has already advanced. Never continue sampling against a DB
