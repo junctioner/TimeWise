@@ -46,6 +46,8 @@ class TimerCoordinator(
     )
 
     private var activeSessionId: Long? = null
+    /** A failed persistence transaction invalidates the in-memory engine until DB recovery succeeds. */
+    private var recoveryRequired = false
 
     /** 当前已确认的周期标识。 */
     val cycleId: String?
@@ -53,24 +55,35 @@ class TimerCoordinator(
 
     /** 进程重启后调用：结算遗留活跃会话为 INVALID，并清空内存计时状态。 */
     suspend fun restore() {
-        val active = database.usageSessionDao().getActive()
-        if (active != null) {
-            val decoded = MonotonicBasis.decode(active.monotonicBasis)
-            val endElapsed = maxOf(decoded.startElapsedMs, clock.elapsedRealtimeMs())
-            val closed = active.copy(
-                sessionEndMs = clock.wallClockMs(),
-                monotonicBasis = decoded.copy(endElapsedMs = endElapsed).encode(),
-                endReason = SessionEndReason.PROCESS_RESTART,
-                endStatus = SessionEndStatus.INVALID
-            )
-            database.usageSessionDao().update(closed)
+        database.withTransaction {
+            val active = database.usageSessionDao().getActive()
+            if (active != null) {
+                val nowElapsed = clock.elapsedRealtimeMs()
+                val decoded = runCatching { MonotonicBasis.decode(active.monotonicBasis) }.getOrNull()
+                val invalidBasis = decoded?.copy(
+                    endElapsedMs = maxOf(decoded.startElapsedMs, nowElapsed)
+                ) ?: MonotonicBasis(
+                    startElapsedMs = nowElapsed,
+                    endElapsedMs = nowElapsed,
+                    accumulatedSeconds = 0
+                )
+                val closed = active.copy(
+                    sessionEndMs = clock.wallClockMs(),
+                    monotonicBasis = invalidBasis.encode(),
+                    endReason = SessionEndReason.PROCESS_RESTART,
+                    endStatus = SessionEndStatus.INVALID
+                )
+                database.usageSessionDao().update(closed)
+            }
         }
         activeSessionId = null
         engine.reset()
+        recoveryRequired = false
     }
 
     /** 处理一次前台状态更新并落库；返回本次有效前台结算产生的限额结果（若有）。 */
     suspend fun onForegroundState(state: ForegroundState): LimitOutcome? {
+        if (recoveryRequired) restore()
         refreshEligibility()
         val decisions = engine.process(state, resetHourProvider(), resetMinuteProvider())
         return apply(decisions)
@@ -78,6 +91,7 @@ class TimerCoordinator(
 
     /** 监控中断（权限撤销、服务停止、用户关闭监控）时关闭当前会话为 INVALID。 */
     suspend fun onMonitorInterrupted(reason: SessionEndReason) {
+        if (recoveryRequired) restore()
         val decisions = engine.interrupt(reason, resetHourProvider(), resetMinuteProvider())
         apply(decisions)
     }
@@ -94,8 +108,9 @@ class TimerCoordinator(
         if (decisions.isEmpty()) return null
         var nextActiveSessionId = activeSessionId
         var outcome: LimitOutcome? = null
-        limitManager.transact {
-            // 顺序：先结算上一周期有效会话（含延长消耗），再切换周期（授权过期、次日限额生效），最后开启新会话。
+        try {
+            limitManager.transact {
+                // 顺序：先结算上一周期有效会话（含延长消耗），再切换周期（授权过期、次日限额生效），最后开启新会话。
             for (decision in decisions.filterIsInstance<TimerDecision.CloseSession>()) {
                 val close = decision.close
                 val entity = UsageSessionEntity(
@@ -143,6 +158,13 @@ class TimerCoordinator(
                 )
                 nextActiveSessionId = database.usageSessionDao().insert(entity)
             }
+            }
+        } catch (t: Throwable) {
+            // The engine has already advanced. Never continue sampling against a DB
+            // snapshot that may not contain these decisions: recover by invalidating
+            // any persisted active row and resetting the engine before the next sample.
+            recoveryRequired = true
+            throw t
         }
         activeSessionId = nextActiveSessionId
         return outcome
