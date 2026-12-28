@@ -1,0 +1,161 @@
+package com.junctioner.timewise
+
+import android.content.Context
+import android.content.Intent
+import android.os.SystemClock
+import android.provider.Settings
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class MonitorHealthSnapshot(
+    val serviceStarted: Boolean,
+    val lastSampleAt: Long,
+    val lastPackage: String?,
+    val lastEventType: String?,
+    val lastError: String?
+) {
+    fun isHealthy(nowElapsed: Long = SystemClock.elapsedRealtime()): Boolean =
+        serviceStarted && lastSampleAt > 0L &&
+            nowElapsed - lastSampleAt in 0..15_000L
+}
+
+object MonitorHealthStore {
+    private const val PREFS = "monitor_health"
+    private const val KEY_RUNNING = "service_running"
+    private const val KEY_SAMPLE_ELAPSED = "last_sample_elapsed"
+    private const val KEY_SAMPLE_WALL = "last_sample_wall"
+    private const val KEY_PACKAGE = "last_package"
+    private const val KEY_EVENT = "last_event"
+    private const val KEY_ERROR = "last_error"
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun markServiceStarted(context: Context) {
+        prefs(context).edit().putBoolean(KEY_RUNNING, true).apply()
+    }
+
+    fun markServiceStopped(context: Context) {
+        prefs(context).edit().putBoolean(KEY_RUNNING, false).apply()
+    }
+
+    fun markSampleSuccess(context: Context, packageName: String?, eventType: String?) {
+        prefs(context).edit()
+            .putBoolean(KEY_RUNNING, true)
+            .putLong(KEY_SAMPLE_ELAPSED, SystemClock.elapsedRealtime())
+            .putLong(KEY_SAMPLE_WALL, System.currentTimeMillis())
+            .putString(KEY_PACKAGE, packageName)
+            .putString(KEY_EVENT, eventType)
+            .remove(KEY_ERROR)
+            .apply()
+    }
+
+    fun markSampleFailure(context: Context, error: Throwable) {
+        prefs(context).edit()
+            .putString(KEY_ERROR, error.message ?: error.javaClass.simpleName)
+            .apply()
+    }
+
+    fun markUnavailable(context: Context, reason: String) {
+        prefs(context).edit().putString(KEY_ERROR, reason).apply()
+    }
+
+    fun snapshot(context: Context): MonitorHealthSnapshot {
+        val p = prefs(context)
+        return MonitorHealthSnapshot(
+            serviceStarted = p.getBoolean(KEY_RUNNING, false),
+            lastSampleAt = p.getLong(KEY_SAMPLE_WALL, 0L),
+            lastPackage = p.getString(KEY_PACKAGE, null),
+            lastEventType = p.getString(KEY_EVENT, null),
+            lastError = p.getString(KEY_ERROR, null)
+        )
+    }
+}
+
+@Composable
+fun MonitorHealthPanel(context: Context, refreshKey: Int) {
+    var snapshot by remember { mutableStateOf(MonitorHealthStore.snapshot(context)) }
+    var now by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
+    val formatter = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()) }
+
+    LaunchedEffect(refreshKey) {
+        while (true) {
+            snapshot = MonitorHealthStore.snapshot(context)
+            now = SystemClock.elapsedRealtime()
+            delay(2_000L)
+        }
+    }
+
+    val healthy = snapshot.isHealthy(now)
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (healthy) MaterialTheme.colorScheme.secondaryContainer
+            else MaterialTheme.colorScheme.errorContainer
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                if (healthy) "监控服务正常" else "监控不可用或状态未确认",
+                style = MaterialTheme.typography.titleSmall
+            )
+            Text(
+                "最近成功采样：" +
+                    if (snapshot.lastSampleAt > 0L) formatter.format(Date(snapshot.lastSampleAt))
+                    else "暂无成功采样",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Text(
+                "最近识别：${snapshot.lastPackage ?: "暂无"} · ${snapshot.lastEventType ?: "—"}",
+                style = MaterialTheme.typography.bodySmall
+            )
+            if (!healthy) {
+                Text(
+                    snapshot.lastError?.let { "最近错误：$it" }
+                        ?: "超过 15 秒未收到成功采样。厂商后台策略可能已冻结监控进程；冻结期间不补算使用时长。",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(intent) }.onFailure {
+                        context.startActivity(
+                            Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }) {
+                    Text("电池后台设置")
+                }
+            }
+            Text(
+                "华为设备可在「设置 > 电池 > 应用启动管理」中找到专注时光，关闭自动管理并允许自启动、关联启动和后台活动（若系统提供这些选项）。不同系统版本菜单名称可能不同。此设置只能降低被冻结概率，不能保证厂商系统始终允许后台运行。",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+    }
+}
