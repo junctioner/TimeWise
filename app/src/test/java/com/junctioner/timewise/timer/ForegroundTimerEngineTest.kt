@@ -9,6 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.TimeZone
 
 private fun dayStartMillis(isoDate: String): Long =
     LocalDate.parse(isoDate).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -157,6 +158,95 @@ class ForegroundTimerEngineTest {
         val open = decisions[2] as TimerDecision.OpenSession
         assertEquals(6 * 60_000L, open.segment.startElapsedMs)
         assertEquals("2026-12-29", open.segment.cycleId)
+    }
+
+    @Test
+    fun wallClockRollbackAcrossCycleClosesAtLastConfirmedSampleWithoutNegativeTime() {
+        val day29 = dayStartMillis("2026-12-29")
+        val clock = FixedClock(elapsedMs = 0L, wallMs = day29 + 60_000L)
+        val engine = engine(clock)
+        engine.process(state("com.example.managed", timeMillis = clock.wallMs))
+
+        clock.elapsedMs = 30_000L
+        clock.wallMs += 30_000L
+        engine.process(state("com.example.managed", timeMillis = clock.wallMs))
+        val lastConfirmedWall = clock.wallMs
+        val lastConfirmedElapsed = clock.elapsedMs
+
+        // The wall clock is moved back across midnight while elapsedRealtime
+        // continues forward. The uncertain two-second interval is not attributed.
+        clock.elapsedMs += 2_000L
+        clock.wallMs = day29 - 60_000L
+        val decisions = engine.process(state("com.example.managed", timeMillis = clock.wallMs))
+
+        val close = decisions.filterIsInstance<TimerDecision.CloseSession>().single().close
+        assertEquals(30L, close.elapsedSeconds)
+        assertEquals(lastConfirmedElapsed, close.endElapsedMs)
+        assertEquals(lastConfirmedWall, close.endWallMs)
+        assertEquals("2026-12-29", close.segment.cycleId)
+
+        val open = decisions.filterIsInstance<TimerDecision.OpenSession>().single()
+        assertEquals("2026-12-28", open.segment.cycleId)
+        assertEquals(clock.wallMs, open.segment.startWallMs)
+        assertEquals(clock.elapsedMs, open.segment.startElapsedMs)
+    }
+
+    @Test
+    fun wallClockForwardJumpAcrossCyclesDoesNotBackfillUnknownInterval() {
+        val day28 = dayStartMillis("2026-12-28")
+        val clock = FixedClock(elapsedMs = 0L, wallMs = day28 + 23 * 60 * 60_000L + 59 * 60_000L)
+        val engine = engine(clock)
+        engine.process(state("com.example.managed", timeMillis = clock.wallMs))
+
+        clock.elapsedMs = 30_000L
+        clock.wallMs += 30_000L
+        engine.process(state("com.example.managed", timeMillis = clock.wallMs))
+        val lastConfirmedWall = clock.wallMs
+        val lastConfirmedElapsed = clock.elapsedMs
+
+        clock.elapsedMs += 2_000L
+        clock.wallMs = day28 + 2 * 86_400_000L + 60_000L
+        val decisions = engine.process(state("com.example.managed", timeMillis = clock.wallMs))
+
+        val close = decisions.filterIsInstance<TimerDecision.CloseSession>().single().close
+        assertEquals(30L, close.elapsedSeconds)
+        assertEquals(lastConfirmedElapsed, close.endElapsedMs)
+        assertEquals(lastConfirmedWall, close.endWallMs)
+        assertEquals("2026-12-28", close.segment.cycleId)
+        assertEquals("2026-12-30", decisions.filterIsInstance<TimerDecision.OpenSession>().single().segment.cycleId)
+    }
+
+    @Test
+    fun timeZoneChangeClosesAndReopensAtConfirmedElapsedBoundary() {
+        val previousZone = TimeZone.getDefault()
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+            val startWall = java.time.Instant.parse("2026-12-28T12:00:00Z").toEpochMilli()
+            val clock = FixedClock(elapsedMs = 0L, wallMs = startWall)
+            val engine = engine(clock)
+            engine.process(state("com.example.managed", timeMillis = clock.wallMs))
+
+            clock.elapsedMs = 30_000L
+            clock.wallMs += 30_000L
+            engine.process(state("com.example.managed", timeMillis = clock.wallMs))
+            val lastConfirmedWall = clock.wallMs
+            val lastConfirmedElapsed = clock.elapsedMs
+
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Los_Angeles"))
+            clock.elapsedMs += 2_000L
+            clock.wallMs += 2_000L
+            val decisions = engine.process(state("com.example.managed", timeMillis = clock.wallMs))
+
+            val close = decisions.filterIsInstance<TimerDecision.CloseSession>().single().close
+            assertEquals(30L, close.elapsedSeconds)
+            assertEquals(lastConfirmedElapsed, close.endElapsedMs)
+            assertEquals(lastConfirmedWall, close.endWallMs)
+            val open = decisions.filterIsInstance<TimerDecision.OpenSession>().single()
+            assertEquals(clock.elapsedMs, open.segment.startElapsedMs)
+            assertEquals(clock.wallMs, open.segment.startWallMs)
+        } finally {
+            TimeZone.setDefault(previousZone)
+        }
     }
 
     @Test
