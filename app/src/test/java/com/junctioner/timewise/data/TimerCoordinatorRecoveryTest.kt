@@ -139,7 +139,10 @@ class TimerCoordinatorRecoveryTest {
                 assertEquals(previousCycle, active?.cycleId)
                 assertEquals(wallNow, active?.sessionStartMs)
                 assertEquals(elapsedNow, MonotonicBasis.decode(active!!.monotonicBasis).startElapsedMs)
-                assertEquals(1, previousSessions.count { it.sessionEndMs == null })
+                assertEquals(0, previousSessions.count { it.sessionEndMs == null })
+                assertEquals(1, database.usageSessionDao()
+                    .listForCycleAndPackage(previousCycle, "test.package")
+                    .count { it.sessionEndMs == null })
             } finally {
                 database.close()
             }
