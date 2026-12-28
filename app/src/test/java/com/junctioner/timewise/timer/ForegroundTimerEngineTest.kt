@@ -62,7 +62,8 @@ class ForegroundTimerEngineTest {
         engine.process(state("com.example.managed"))
 
         clock.elapsedMs = 12_999L
-        val decisions = engine.process(state("com.other.app"))
+        clock.wallMs += 12_999L
+        val decisions = engine.process(state("com.other.app", timeMillis = clock.wallMs))
 
         assertEquals(1, decisions.size)
         val close = (decisions[0] as TimerDecision.CloseSession).close
@@ -113,11 +114,12 @@ class ForegroundTimerEngineTest {
 
     @Test
     fun crossesCycleBoundaryAndStartsNewSessionInNewCycle() {
-        val clock = FixedClock()
+        val startWall = dayStartMillis("2026-12-28") + 23 * 60 * 60_000L + 59 * 60_000L + 50_000L
+        val clock = FixedClock(elapsedMs = 0L, wallMs = startWall)
         val engine = engine(clock)
-        engine.process(state("com.example.managed"))
+        engine.process(state("com.example.managed", timeMillis = startWall))
 
-        clock.elapsedMs = 10_000L
+        clock.elapsedMs = 11_000L
         val nextDay = dayStartMillis("2026-12-29") + 1_000L
         clock.wallMs = nextDay
         val decisions = engine.process(state("com.example.managed", timeMillis = nextDay))
@@ -130,10 +132,10 @@ class ForegroundTimerEngineTest {
         assertEquals(SessionEndReason.CYCLE_BOUNDARY, close.reason)
         assertEquals(SessionEndStatus.VALID, close.status)
         assertEquals("2026-12-28", close.segment.cycleId)
-        assertEquals(9L, close.elapsedSeconds)
+        assertEquals(10L, close.elapsedSeconds)
         val open = decisions[2] as TimerDecision.OpenSession
         assertEquals("2026-12-29", open.segment.cycleId)
-        assertEquals(10_000L, open.segment.startElapsedMs)
+        assertEquals(11_000L, open.segment.startElapsedMs)
     }
 
     @Test
