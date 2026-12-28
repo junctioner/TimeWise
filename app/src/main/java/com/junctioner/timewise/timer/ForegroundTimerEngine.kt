@@ -1,0 +1,211 @@
+package com.junctioner.timewise.timer
+
+import com.junctioner.timewise.ForegroundEventReducer
+import com.junctioner.timewise.ForegroundState
+import com.junctioner.timewise.SystemUiPackagePolicy
+import com.junctioner.timewise.data.CycleKeys
+import com.junctioner.timewise.data.MonotonicBasis
+import com.junctioner.timewise.data.SessionEndReason
+import com.junctioner.timewise.data.SessionEndStatus
+
+/**
+ * M2 有效前台计时状态机（PRD 2.2、2.3、6.3）。
+ *
+ * 输入为 M1 已验证的 [ForegroundState]，先经 [SystemUiPackagePolicy] 过滤系统界面 / UNKNOWN / 空包名，
+ * 再判断受控应用是否已到生效日期；仅对有效前台状态开启和维持计时段，其余一律关闭并暂停。
+ *
+ * 计时差只使用 [TimerClock.elapsedRealtimeMs] 单调时钟；[ForegroundState.eventTimeMillis]
+ * 与 [TimerClock.wallClockMs] 仅用于周期边界归属和会话起止标记，绝不参与时长差计算。
+ * 同一进程内对同一包名与同一周期的重复状态更新是幂等的，不会重复开启会话。
+ *
+ * 监控中断（进程重启、权限撤销、服务停止）经 [interrupt] 关闭为 INVALID，不补计不可确认区间；
+ * 恢复时从重新确认前台状态的时刻开启新会话（PRD 6.3）。
+ */
+class ForegroundTimerEngine(
+    private val clock: TimerClock,
+    private val systemUiPolicy: SystemUiPackagePolicy = SystemUiPackagePolicy(),
+    private val isEligible: (packageName: String, cycleId: String) -> Boolean = { _, _ -> true }
+) {
+    private var active: ActiveSegment? = null
+    private var currentCycleId: String? = null
+
+    /** 当前已确认的统计周期标识；尚未收到状态时为 null。 */
+    val cycleId: String?
+        get() = currentCycleId
+
+    /**
+     * 处理一次前台状态更新，返回需要落库的决策列表。
+     * @param resetHour 每日重置小时（0..23，默认 0）
+     * @param resetMinute 每日重置分钟（0..59，默认 0）
+     */
+    fun process(
+        state: ForegroundState,
+        resetHour: Int = 0,
+        resetMinute: Int = 0
+    ): List<TimerDecision> {
+        val decisions = mutableListOf<TimerDecision>()
+        val wallMs = state.eventTimeMillis.takeIf { it > 0L } ?: clock.wallClockMs()
+        val elapsedMs = clock.elapsedRealtimeMs()
+        val boundary = CycleKeys.boundaryOf(wallMs, resetHour, resetMinute)
+
+        val previousCycle = currentCycleId
+        if (previousCycle != null && previousCycle != boundary.cycleId) {
+            decisions += TimerDecision.CycleChanged(previousCycle, boundary)
+            active?.let {
+                decisions += TimerDecision.CloseSession(
+                    closeSegment(
+                        segment = it,
+                        endWallMs = boundary.cycleStartMs,
+                        endElapsedMs = elapsedMs,
+                        reason = SessionEndReason.CYCLE_BOUNDARY,
+                        status = SessionEndStatus.VALID,
+                        resetHour = resetHour,
+                        resetMinute = resetMinute
+                    )
+                )
+            }
+            active = null
+        }
+        currentCycleId = boundary.cycleId
+
+        val effective = systemUiPolicy.effectiveForeground(state)
+        if (effective == null) {
+            active?.let {
+                decisions += TimerDecision.CloseSession(
+                    closeSegment(
+                        segment = it,
+                        endWallMs = wallMs,
+                        endElapsedMs = elapsedMs,
+                        reason = reasonFor(state),
+                        status = SessionEndStatus.VALID,
+                        resetHour = resetHour,
+                        resetMinute = resetMinute
+                    )
+                )
+            }
+            active = null
+            return decisions
+        }
+
+        val packageName = effective.packageName ?: return decisions
+        if (!isEligible(packageName, boundary.cycleId)) {
+            active?.let {
+                decisions += TimerDecision.CloseSession(
+                    closeSegment(
+                        segment = it,
+                        endWallMs = wallMs,
+                        endElapsedMs = elapsedMs,
+                        reason = SessionEndReason.APP_SWITCH,
+                        status = SessionEndStatus.VALID,
+                        resetHour = resetHour,
+                        resetMinute = resetMinute
+                    )
+                )
+            }
+            active = null
+            return decisions
+        }
+
+        val current = active
+        if (current != null && current.packageName == packageName && current.cycleId == boundary.cycleId) {
+            return decisions
+        }
+        if (current != null) {
+            decisions += TimerDecision.CloseSession(
+                closeSegment(
+                    segment = current,
+                    endWallMs = wallMs,
+                    endElapsedMs = elapsedMs,
+                    reason = SessionEndReason.APP_SWITCH,
+                    status = SessionEndStatus.VALID,
+                    resetHour = resetHour,
+                    resetMinute = resetMinute
+                )
+            )
+        }
+        val segment = ActiveSegment(
+            packageName = packageName,
+            cycleId = boundary.cycleId,
+            startWallMs = wallMs,
+            startElapsedMs = elapsedMs
+        )
+        active = segment
+        decisions += TimerDecision.OpenSession(segment)
+        return decisions
+    }
+
+    /**
+     * 监控中断时关闭当前会话为 INVALID，不计入不可确认区间（PRD 2.2 / 6.3）。
+     */
+    fun interrupt(
+        reason: SessionEndReason,
+        resetHour: Int = 0,
+        resetMinute: Int = 0
+    ): List<TimerDecision> {
+        val segment = active ?: return emptyList()
+        active = null
+        return listOf(
+            TimerDecision.CloseSession(
+                closeSegment(
+                    segment = segment,
+                    endWallMs = clock.wallClockMs(),
+                    endElapsedMs = clock.elapsedRealtimeMs(),
+                    reason = reason,
+                    status = SessionEndStatus.INVALID,
+                    resetHour = resetHour,
+                    resetMinute = resetMinute
+                )
+            )
+        )
+    }
+
+    /** 进程重启恢复后清空内存状态，等待重新确认前台状态。 */
+    fun reset() {
+        active = null
+        currentCycleId = null
+    }
+
+    private fun closeSegment(
+        segment: ActiveSegment,
+        endWallMs: Long,
+        endElapsedMs: Long,
+        reason: SessionEndReason,
+        status: SessionEndStatus,
+        resetHour: Int,
+        resetMinute: Int
+    ): SessionClose {
+        val safeEndElapsed = maxOf(segment.startElapsedMs, endElapsedMs)
+        val elapsedSeconds = MonotonicBasis(
+            startElapsedMs = segment.startElapsedMs,
+            endElapsedMs = safeEndElapsed,
+            accumulatedSeconds = segment.accumulatedSeconds
+        ).elapsedSeconds ?: 0L
+        val boundary = CycleKeys.boundaryOf(segment.startWallMs, resetHour, resetMinute)
+        return SessionClose(
+            segment = segment,
+            endWallMs = endWallMs,
+            endElapsedMs = safeEndElapsed,
+            reason = reason,
+            status = status,
+            elapsedSeconds = elapsedSeconds,
+            cycleStartMs = boundary.cycleStartMs,
+            cycleEndMs = boundary.cycleEndMs
+        )
+    }
+
+    private fun reasonFor(state: ForegroundState): SessionEndReason = when (state.eventType) {
+        "SCREEN_NON_INTERACTIVE" -> SessionEndReason.SCREEN_OFF
+        "SCREEN_INTERACTIVE",
+        "KEYGUARD_SHOWN",
+        "KEYGUARD_HIDDEN" -> SessionEndReason.LOCKED
+        "ACTIVITY_PAUSED",
+        "MOVE_TO_BACKGROUND" -> SessionEndReason.BACKGROUND
+        ForegroundEventReducer.AMBIGUOUS_MULTI_WINDOW,
+        "NO_FOREGROUND_EVENT" -> SessionEndReason.UNKNOWN
+        else -> if (systemUiPolicy.isSystemUi(state.packageName)) {
+            SessionEndReason.SYSTEM_UI
+        } else {
+            SessionEndReason.UNKNOWN
+        }
+    }
+}

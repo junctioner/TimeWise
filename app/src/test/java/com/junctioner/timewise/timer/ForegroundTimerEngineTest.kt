@@ -1,0 +1,191 @@
+package com.junctioner.timewise.timer
+
+import com.junctioner.timewise.ForegroundEventReducer
+import com.junctioner.timewise.ForegroundState
+import com.junctioner.timewise.data.SessionEndReason
+import com.junctioner.timewise.data.SessionEndStatus
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneId
+
+private fun dayStartMillis(isoDate: String): Long =
+    LocalDate.parse(isoDate).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+class ForegroundTimerEngineTest {
+
+    private class FixedClock(
+        var elapsedMs: Long = 0L,
+        var wallMs: Long = dayStartMillis("2026-12-28")
+    ) : TimerClock {
+        override fun elapsedRealtimeMs(): Long = elapsedMs
+        override fun wallClockMs(): Long = wallMs
+    }
+
+    private fun state(
+        packageName: String?,
+        eventType: String = "ACTIVITY_RESUMED",
+        timeMillis: Long = dayStartMillis("2026-12-28")
+    ) = ForegroundState(packageName, eventType, timeMillis)
+
+    private fun engine(
+        clock: FixedClock,
+        eligible: Set<String> = setOf("com.example.managed")
+    ): ForegroundTimerEngine = ForegroundTimerEngine(
+        clock = clock,
+        isEligible = { pkg, _ -> pkg in eligible }
+    )
+
+    @Test
+    fun opensSessionForEligibleAppAndIsIdempotent() {
+        val clock = FixedClock()
+        val engine = engine(clock)
+
+        val first = engine.process(state("com.example.managed"))
+        assertEquals(1, first.size)
+        val open = first[0] as TimerDecision.OpenSession
+        assertEquals("com.example.managed", open.segment.packageName)
+        assertEquals("2026-12-28", open.segment.cycleId)
+        assertEquals(0L, open.segment.startElapsedMs)
+
+        clock.elapsedMs = 4_000L
+        val again = engine.process(state("com.example.managed", timeMillis = clock.wallMs))
+        assertTrue(again.isEmpty())
+    }
+
+    @Test
+    fun closesValidSessionOnSwitchToUnmanagedAppUsingMonotonicSeconds() {
+        val clock = FixedClock()
+        val engine = engine(clock)
+        engine.process(state("com.example.managed"))
+
+        clock.elapsedMs = 12_999L
+        val decisions = engine.process(state("com.other.app"))
+
+        assertEquals(1, decisions.size)
+        val close = (decisions[0] as TimerDecision.CloseSession).close
+        assertEquals(12L, close.elapsedSeconds)
+        assertEquals(SessionEndReason.APP_SWITCH, close.reason)
+        assertEquals(SessionEndStatus.VALID, close.status)
+        assertEquals(dayStartMillis("2026-12-28"), close.cycleStartMs)
+        assertEquals(dayStartMillis("2026-12-29"), close.cycleEndMs)
+    }
+
+    @Test
+    fun systemUiAndUnknownPauseTimerWithoutOpeningSession() {
+        val clock = FixedClock()
+        val engine = engine(clock)
+        engine.process(state("com.example.managed"))
+
+        clock.elapsedMs = 5_000L
+        val sysUi = engine.process(state("com.android.permissioncontroller", "ACTIVITY_RESUMED"))
+        val sysClose = (sysUi[0] as TimerDecision.CloseSession).close
+        assertEquals(SessionEndReason.SYSTEM_UI, sysClose.reason)
+        assertEquals(SessionEndStatus.VALID, sysClose.status)
+        assertEquals(5L, sysClose.elapsedSeconds)
+
+        engine.process(state("com.example.managed"))
+        clock.elapsedMs = 8_000L
+        val unknown = engine.process(state(null, ForegroundEventReducer.AMBIGUOUS_MULTI_WINDOW))
+        val unknownClose = (unknown[0] as TimerDecision.CloseSession).close
+        assertEquals(SessionEndReason.UNKNOWN, unknownClose.reason)
+        assertEquals(3L, unknownClose.elapsedSeconds)
+        assertTrue(unknown.filterIsInstance<TimerDecision.OpenSession>().isEmpty())
+    }
+
+    @Test
+    fun screenAndLockEventsCloseWithDedicatedReasons() {
+        val clock = FixedClock()
+        val engine = engine(clock)
+        engine.process(state("com.example.managed"))
+
+        clock.elapsedMs = 2_000L
+        val off = engine.process(state(null, "SCREEN_NON_INTERACTIVE"))
+        assertEquals(SessionEndReason.SCREEN_OFF, (off[0] as TimerDecision.CloseSession).close.reason)
+
+        engine.process(state("com.example.managed"))
+        clock.elapsedMs = 3_000L
+        val locked = engine.process(state(null, "KEYGUARD_SHOWN"))
+        assertEquals(SessionEndReason.LOCKED, (locked[0] as TimerDecision.CloseSession).close.reason)
+    }
+
+    @Test
+    fun crossesCycleBoundaryAndStartsNewSessionInNewCycle() {
+        val clock = FixedClock()
+        val engine = engine(clock)
+        engine.process(state("com.example.managed"))
+
+        clock.elapsedMs = 10_000L
+        val nextDay = dayStartMillis("2026-12-29") + 1_000L
+        clock.wallMs = nextDay
+        val decisions = engine.process(state("com.example.managed", timeMillis = nextDay))
+
+        assertEquals(3, decisions.size)
+        val changed = decisions[0] as TimerDecision.CycleChanged
+        assertEquals("2026-12-28", changed.fromCycleId)
+        assertEquals("2026-12-29", changed.boundary.cycleId)
+        val close = (decisions[1] as TimerDecision.CloseSession).close
+        assertEquals(SessionEndReason.CYCLE_BOUNDARY, close.reason)
+        assertEquals(SessionEndStatus.VALID, close.status)
+        assertEquals("2026-12-28", close.segment.cycleId)
+        assertEquals(10L, close.elapsedSeconds)
+        val open = decisions[2] as TimerDecision.OpenSession
+        assertEquals("2026-12-29", open.segment.cycleId)
+        assertEquals(10_000L, open.segment.startElapsedMs)
+    }
+
+    @Test
+    fun interruptClosesSessionAsInvalid() {
+        val clock = FixedClock()
+        val engine = engine(clock)
+        engine.process(state("com.example.managed"))
+
+        clock.elapsedMs = 60_000L
+        val decisions = engine.interrupt(SessionEndReason.MONITOR_UNAVAILABLE)
+        assertEquals(1, decisions.size)
+        val close = (decisions[0] as TimerDecision.CloseSession).close
+        assertEquals(SessionEndStatus.INVALID, close.status)
+        assertEquals(SessionEndReason.MONITOR_UNAVAILABLE, close.reason)
+        assertEquals(60L, close.elapsedSeconds)
+        assertTrue(engine.interrupt(SessionEndReason.PROCESS_RESTART).isEmpty())
+    }
+
+    @Test
+    fun effectiveFromDateControlsEligibility() {
+        val clock = FixedClock(wallMs = dayStartMillis("2026-12-28"))
+        val engine = ForegroundTimerEngine(
+            clock = clock,
+            isEligible = { _, cycleId -> "2026-12-29" <= cycleId }
+        )
+        assertTrue(engine.process(state("com.example.managed")).isEmpty())
+
+        val nextDay = dayStartMillis("2026-12-29")
+        clock.wallMs = nextDay
+        val decisions = engine.process(state("com.example.managed", timeMillis = nextDay))
+        assertTrue(decisions.any { it is TimerDecision.CycleChanged })
+        assertEquals(1, decisions.filterIsInstance<TimerDecision.OpenSession>().size)
+    }
+
+    @Test
+    fun monotonicClockNeverProducesNegativeOrSubSecondDuration() {
+        val clock = FixedClock(elapsedMs = 100L)
+        val engine = engine(clock)
+        engine.process(state("com.example.managed"))
+
+        clock.elapsedMs = 99L
+        val negative = (engine.interrupt(SessionEndReason.PROCESS_RESTART)[0] as TimerDecision.CloseSession).close
+        assertEquals(0L, negative.elapsedSeconds)
+        assertEquals(100L, negative.endElapsedMs)
+    }
+
+    @Test
+    fun resetClearsEngineState() {
+        val clock = FixedClock()
+        val engine = engine(clock)
+        engine.process(state("com.example.managed"))
+        engine.reset()
+        assertEquals(null, engine.cycleId)
+        assertEquals(1, engine.process(state("com.example.managed")).size)
+    }
+}
