@@ -70,12 +70,12 @@ abstract class TimeWiseDatabase : RoomDatabase() {
          * process boundary, so no unconfirmed interval is counted.
          */
         private fun closeDuplicateActiveSessions(db: SupportSQLiteDatabase) {
-            val activeRows = mutableListOf<Pair<Long, String>>()
+            val activeRows = mutableListOf<Triple<Long, String, Long>>()
             db.query(
-                "SELECT session_id, monotonic_basis FROM usage_sessions WHERE session_end_ms IS NULL"
+                "SELECT session_id, monotonic_basis, session_start_ms FROM usage_sessions WHERE session_end_ms IS NULL"
             ).use { cursor ->
                 while (cursor.moveToNext()) {
-                    activeRows += cursor.getLong(0) to cursor.getString(1)
+                    activeRows += Triple(cursor.getLong(0), cursor.getString(1), cursor.getLong(2))
                 }
             }
             if (activeRows.size <= 1) return
@@ -84,7 +84,7 @@ abstract class TimeWiseDatabase : RoomDatabase() {
             val nowElapsedMs = SystemClock.elapsedRealtime()
             db.beginTransaction()
             try {
-                for ((sessionId, rawBasis) in activeRows) {
+                for ((sessionId, rawBasis, sessionStartMs) in activeRows) {
                     val decoded = runCatching { MonotonicBasis.decode(rawBasis) }.getOrNull()
                     // These legacy active rows cross a process boundary. Preserve
                     // only known accumulated time; do not count elapsedRealtime since
@@ -100,7 +100,7 @@ abstract class TimeWiseDatabase : RoomDatabase() {
                         "UPDATE usage_sessions SET session_end_ms = ?, monotonic_basis = ?, " +
                             "end_reason = 'PROCESS_RESTART', end_status = 'INVALID' " +
                             "WHERE session_id = ? AND session_end_ms IS NULL",
-                        arrayOf(nowWallMs, closedBasis.encode(), sessionId)
+                        arrayOf(maxOf(sessionStartMs, nowWallMs), closedBasis.encode(), sessionId)
                     )
                 }
                 db.setTransactionSuccessful()
