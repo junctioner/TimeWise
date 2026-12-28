@@ -148,5 +148,4 @@ class TimerCoordinator(
         }
         activeSessionId = nextActiveSessionId
     }
-    }
 }
