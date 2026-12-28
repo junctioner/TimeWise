@@ -279,3 +279,17 @@ M1 范围内每项至少重复 10 次并记录设备型号、Android 版本、�
 - 文档一致性：`AGENTS.md` 第 3 节 B/C 与本文档头部状态、第 6 节、10.14 节已同步；`docs/PRD-V1.0.md` 冻结业务规则未改。
 
 **边界：** M1 收口不等于进入 M2。进入 M2 需用户另行明确批准；M2 须处理 10.14 三项转列项，并按 PRD 排除系统界面包名（含 `com.android.permissioncontroller`）的计时，以及按保守规则处理多窗口与未知后台区间（状态不明即 UNKNOWN / 暂停，不推断归属、不补计）。
+
+### 10.16 M1 代码合并与阶段归档（2026-12-28）
+
+本节记录真机验证完成后的代码集成与仓库收尾；不改变第 10.15 节已批准的 M1 范围和技术结论。
+
+- **正式实现 PR**：[#6 — M1: separate foreground history and installed apps pages](https://github.com/junctioner/TimeWise/pull/6)，已于 2026-12-28 通过 Squash Merge 合并至 `main`。
+- **合并提交**：`e677d582ee1c904f85656cee13f552d3bfb25116`。
+- **实现内容**：前台应用识别历史与已安装应用分为独立页面；历史按时间倒序展示；历史记录显示时间、应用名称、包名和事件类型。
+- **验证状态**：PR #6 的 JVM 单元测试 CI 通过（Run #40）；用户确认本地 APK 构建、安装及华为 Android 10（API 29）真机验收通过。
+- **CI 安全约束**：GitHub Actions 仅运行 `:app:testDebugUnitTest`；未执行云端 APK 构建，也未上传 APK Artifact。后续仍遵守“APK 默认仅本地构建，云端构建须用户明确授权”的约束。
+- **旧候选 PR**：[#5](https://github.com/junctioner/TimeWise/pull/5) 已关闭且未合并；其分支保留作为历史参考，不作为后续开发基线。
+- **阶段状态**：M1 在第 10.15 节批准调整后的范围内完成并归档。此归档仅确认 M1 交付与验收状态，不代表 M2 已启动或获得授权。
+
+后续如启动 M2，必须先取得用户明确批准，并依据 `AGENTS.md` 处理已列出的 M2 前置风险；不得将本节的 M1 通过结论外推至未实测平台或场景。
