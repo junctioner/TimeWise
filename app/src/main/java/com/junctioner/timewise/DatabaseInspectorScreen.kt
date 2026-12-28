@@ -5,6 +5,7 @@ import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -122,7 +123,7 @@ fun DatabaseInspectorScreen(context: Context, refreshKey: Int, onRefresh: () -> 
 }
 
 @Composable
-private fun SummaryCard(label: String, value: String) {
+private fun RowScope.SummaryCard(label: String, value: String) {
     Card(modifier = Modifier.weight(1f)) {
         Column(Modifier.padding(8.dp)) {
             Text(label, style = MaterialTheme.typography.labelSmall)
