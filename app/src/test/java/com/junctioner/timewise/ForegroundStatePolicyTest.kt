@@ -81,4 +81,36 @@ class ForegroundStatePolicyTest {
         assertEquals(null, missingPackage.packageName)
         assertEquals(null, missingTimestamp.packageName)
     }
+
+    @Test
+    fun longLivedForegroundRemainsOneSessionAndCountsOnlyFromFirstConfirmation() {
+        val startWall = 1_000_000L
+        val clock = object : com.junctioner.timewise.timer.TimerClock {
+            var elapsed = 0L
+            override fun elapsedRealtimeMs(): Long = elapsed
+            override fun wallClockMs(): Long = startWall + elapsed
+        }
+        val engine = com.junctioner.timewise.timer.ForegroundTimerEngine(
+            clock = clock,
+            isEligible = { packageName, _ -> packageName == "com.example.managed" }
+        )
+
+        val initial = ForegroundStatePolicy.resolve(
+            "com.example.managed", "ACTIVITY_RESUMED",
+            startWall - 10 * 60_000L, startWall, false
+        )
+        val opened = engine.process(initial)
+        assertEquals(1, opened.size)
+
+        clock.elapsed = 10 * 60_000L
+        val retained = ForegroundStatePolicy.resolve(
+            "com.example.managed", "ACTIVITY_RESUMED",
+            startWall - 10 * 60_000L, clock.wallClockMs(), false
+        )
+        assertEquals(0, engine.process(retained).size)
+
+        val closed = engine.interrupt(com.junctioner.timewise.data.SessionEndReason.MONITOR_DISABLED)
+        val close = (closed.single() as com.junctioner.timewise.timer.TimerDecision.CloseSession).close
+        assertEquals(600L, close.elapsedSeconds)
+    }
 }
