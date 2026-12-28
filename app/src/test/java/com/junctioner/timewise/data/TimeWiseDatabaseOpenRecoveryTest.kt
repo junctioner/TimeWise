@@ -45,7 +45,8 @@ class TimeWiseDatabaseOpenRecoveryTest {
             UsageSessionEntity(
                 packageName = "test.package",
                 cycleId = "2026-12-28",
-                sessionStartMs = 1_000L,
+                // Future-dated row simulates a wall-clock rollback during downtime.
+                sessionStartMs = 4_000_000_000_000L,
                 monotonicBasis = MonotonicBasis(
                     startElapsedMs = 1_000L,
                     endElapsedMs = null,
@@ -80,6 +81,8 @@ class TimeWiseDatabaseOpenRecoveryTest {
 
             assertEquals(2, recovered.size)
             assertFalse(recovered.any { it.sessionEndMs == null })
+            assertEquals(recovered[0].sessionStartMs, recovered[0].sessionEndMs)
+            assertEquals(recovered[1].sessionStartMs, recovered[1].sessionEndMs)
             assertEquals(2, recovered.count { it.endReason == SessionEndReason.PROCESS_RESTART })
             assertEquals(2, recovered.count { it.endStatus == SessionEndStatus.INVALID })
             assertEquals(37L, MonotonicBasis.decode(recovered[0].monotonicBasis).elapsedSeconds)
