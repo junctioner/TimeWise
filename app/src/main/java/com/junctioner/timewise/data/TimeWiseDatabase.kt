@@ -1,6 +1,7 @@
 package com.junctioner.timewise.data
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -80,6 +81,7 @@ abstract class TimeWiseDatabase : RoomDatabase() {
             if (activeRows.size <= 1) return
 
             val nowWallMs = System.currentTimeMillis()
+            val nowElapsedMs = SystemClock.elapsedRealtime()
             db.beginTransaction()
             try {
                 for ((sessionId, rawBasis) in activeRows) {
