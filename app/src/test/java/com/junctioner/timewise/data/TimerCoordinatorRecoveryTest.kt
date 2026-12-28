@@ -81,6 +81,93 @@ class TimerCoordinatorRecoveryTest {
     }
 
     @Test
+    fun restoreInvalidatesSingleLegacyActiveSessionAndPreservesOnlyKnownAccumulatedTime(): Unit {
+        runBlocking {
+            val database = TimeWiseDatabase.build(context)
+            try {
+                val now = LocalDate.now()
+                val cycleId = now.toString()
+                var wallNow = now.atTime(12, 0).atZone(ZoneId.systemDefault())
+                    .toInstant().toEpochMilli()
+                var elapsedNow = 90_000L
+                val clock = object : TimerClock {
+                    override fun elapsedRealtimeMs(): Long = elapsedNow
+                    override fun wallClockMs(): Long = wallNow
+                }
+                listOf("valid.package", "broken.package").forEach { packageName ->
+                    database.managedAppDao().upsert(
+                        ManagedAppEntity(
+                            packageName = packageName,
+                            appLabel = packageName,
+                            addedAtMs = wallNow,
+                            effectiveFromDate = cycleId
+                        )
+                    )
+                }
+
+                database.usageSessionDao().insert(
+                    UsageSessionEntity(
+                        packageName = "valid.package",
+                        cycleId = cycleId,
+                        sessionStartMs = wallNow - 60_000L,
+                        monotonicBasis = MonotonicBasis(
+                            startElapsedMs = 10_000L,
+                            accumulatedSeconds = 37L
+                        ).encode()
+                    )
+                )
+                val coordinator = TimerCoordinator(database, clock)
+                coordinator.restore()
+
+                val restoredValid = database.usageSessionDao()
+                    .listForCycleAndPackage(cycleId, "valid.package").single()
+                assertEquals(wallNow, restoredValid.sessionEndMs)
+                assertEquals(SessionEndReason.PROCESS_RESTART, restoredValid.endReason)
+                assertEquals(SessionEndStatus.INVALID, restoredValid.endStatus)
+                val validBasis = MonotonicBasis.decode(restoredValid.monotonicBasis)
+                assertEquals(37L, validBasis.elapsedSeconds)
+                assertEquals(10_000L, validBasis.endElapsedMs)
+                assertNull(database.usageSessionDao().getActive())
+
+                // A single malformed legacy row bypasses duplicate-row DB-open
+                // cleanup, so TimerCoordinator.restore must safely invalidate it.
+                wallNow += 1_000L
+                elapsedNow += 1_000L
+                database.usageSessionDao().insert(
+                    UsageSessionEntity(
+                        packageName = "broken.package",
+                        cycleId = cycleId,
+                        sessionStartMs = wallNow - 30_000L,
+                        monotonicBasis = "{malformed"
+                    )
+                )
+                coordinator.restore()
+
+                val restoredBroken = database.usageSessionDao()
+                    .listForCycleAndPackage(cycleId, "broken.package").single()
+                assertEquals(wallNow, restoredBroken.sessionEndMs)
+                assertEquals(SessionEndReason.PROCESS_RESTART, restoredBroken.endReason)
+                assertEquals(SessionEndStatus.INVALID, restoredBroken.endStatus)
+                assertEquals(0L, MonotonicBasis.decode(restoredBroken.monotonicBasis).elapsedSeconds)
+                assertNull(database.usageSessionDao().getActive())
+
+                // Recovery never resumes the old row implicitly. Only a fresh
+                // foreground confirmation is allowed to create a new active row.
+                coordinator.onForegroundState(
+                    ForegroundState("broken.package", "ACTIVITY_RESUMED", wallNow)
+                )
+                val newActive = database.usageSessionDao().getActive()
+                assertNotNull(newActive)
+                assertEquals("broken.package", newActive?.packageName)
+                assertEquals(wallNow, newActive?.sessionStartMs)
+                assertEquals(elapsedNow, MonotonicBasis.decode(newActive!!.monotonicBasis).startElapsedMs)
+            } finally {
+                database.close()
+            }
+        }
+    }
+
+    @Test
     fun wallClockRollbackPersistsOnlyTheLastConfirmedSessionTimeAndReopensInCurrentCycle(): Unit {
         runBlocking {
             val database = TimeWiseDatabase.build(context)
