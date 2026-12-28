@@ -9,9 +9,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
-import com.junctioner.timewise.data.OverLimitStatus
 import com.junctioner.timewise.data.SessionEndReason
-import com.junctioner.timewise.limit.LimitOutcome
 import com.junctioner.timewise.data.TimeWiseDatabase
 import com.junctioner.timewise.timer.TimerCoordinator
 import kotlinx.coroutines.CancellationException
@@ -40,8 +38,6 @@ class MonitoringService : Service() {
     private val coordinator by lazy { TimerCoordinator(database) }
     private val probe by lazy { UsageStatsProbe(this) }
     private var permissionLost = false
-    private var notifiedCycleId: String? = null
-    private val notifiedPackages = mutableSetOf<String>()
 
     override fun onCreate() {
         super.onCreate()
@@ -132,40 +128,7 @@ class MonitoringService : Service() {
             nowMillis = now,
             permissionWasLost = wasLost
         )
-        val outcome = coordinator.onForegroundState(state)
-        checkLimitReached(outcome)
-    }
-
-    /** 达到每日限额且无可用延长时，每周期每应用提醒一次（PRD 3.1 普通限制）。 */
-    private fun checkLimitReached(outcome: LimitOutcome?) {
-        if (outcome == null || outcome.evaluation.status != OverLimitStatus.LIMIT_REACHED) return
-        val cycleId = outcome.cycleId
-        if (cycleId != notifiedCycleId) {
-            notifiedCycleId = cycleId
-            notifiedPackages.clear()
-        }
-        if (notifiedPackages.add(outcome.packageName)) {
-            notifyLimitReached()
-        }
-    }
-
-    private fun notifyLimitReached() {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            this, 1, intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val notification = Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
-            .setContentTitle(getString(R.string.limit_reached_notification_title))
-            .setContentText(getString(R.string.limit_reached_notification_text))
-            .setContentIntent(pendingIntent)
-            .setAutoCancel(true)
-            .build()
-        getSystemService(NotificationManager::class.java)
-            .notify(LIMIT_REACHED_NOTIFICATION_ID, notification)
+        coordinator.onForegroundState(state)
     }
 
     private fun createNotificationChannel() {
@@ -202,7 +165,6 @@ class MonitoringService : Service() {
         const val TAG = "TimeWiseMonitor"
         const val CHANNEL_ID = "timewise_monitor"
         const val NOTIFICATION_ID = 1001
-        const val LIMIT_REACHED_NOTIFICATION_ID = 1002
         const val SAMPLE_INTERVAL_MILLIS = 2_000L
     }
 }
