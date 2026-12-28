@@ -1,6 +1,6 @@
 # TimeWise V1.0 — 技术可行性核查与 M1 验证计划
 
-> 状态：PCT-AL10（Android 10 / API 29）核心前台识别、授权撤销/恢复、桌面/系统设置、锁屏/息屏/亮屏/解锁均已 10/10 可重复验证通过；分屏/多窗口/画中画、系统权限弹窗、长时间后台待机、API 26–28 与快捷设置独立展开按用户 2026-12-28 决定**暂缓验证**，见第 10.8 节。M1 全量未宣告完成，未进入 M2。
+> 状态：PCT-AL10（Android 10 / API 29）核心前台识别、授权撤销/恢复、桌面/系统设置、锁屏/息屏/亮屏/解锁、快捷设置独立展开均已 10/10 可重复验证通过；分屏/多窗口 10/10 实测**不通过**（暴露多窗口未做 UNKNOWN 降级的代码缺口）；后台待机完成 14 分钟实测（小时级未覆盖）。详见第 10.8–10.11 节。画中画、系统权限弹窗、API 26–28 与小时级待机仍暂缓；M1 全量未宣告完成，未进入 M2。
 > 范围：只核查 PRD 已确认的核心能力；前台识别技术路线已按用户确认改为 UsageStatsManager。
 
 ## 1. 初步结论
@@ -164,7 +164,7 @@
 
 ### 10.8 待验证项暂缓记录（2026-12-28 08:03）
 
-用户明确决定：第 10.7 节列出的 5 项暂不处理，本阶段不再为其安排设备实测或代码改动。
+用户明确决定：第 10.7 节列出的 5 项暂不处理。随后用户要求「PCT-AL10 可测试的先执行」，因此分屏/多窗口、快捷设置独立展开与后台待机已补测，见 10.9–10.11；下表保留原始证据边界，结论以 10.9–10.11 为准。画中画、系统权限弹窗、小时级待机仍暂缓。
 
 | 暂缓项 | 当前证据边界 |
 |---|---|
@@ -180,3 +180,26 @@
 - M1 判定维持：PCT-AL10 / API 29 上核心前台识别与第 6 节通过条件 10/10 可重复验证通过；因存在暂缓项，不宣告 M1 全量完成。
 - 后续若进入 M2，涉及多窗口、系统界面遮挡、未知后台区间的分支必须继续按保守规则处理（状态不明即 UNKNOWN / 暂停，不推断归属、不补计）；通知栏与输入法期间无前台边界事件（见 10.3）亦须在 M2 计时规则中显式保守处理。
 - 进入 M2 仍需用户明确批准；本决定仅暂缓验证项，不构成阶段推进授权。
+
+### 10.9 分屏 / 多窗口 10 轮实测（2026-12-28 09:04–09:10）
+
+- 环境：PCT-AL10 / API 29，`GET_USAGE_STATS: allow`。临时将 `settings put secure split_screen_mode 1`（测试结束恢复 0），每轮先 `am force-stop` 百度/夸克/探针/`com.huawei.intelligent.Workspace` 并 `input keyevent 3`，再以 `am start --windowingMode 3 -n com.baidu.searchbox/.SplashActivity` 建立主窗口、`am start --windowingMode 4 -n com.quark.browser/com.ucpro.MainActivity` 建立副窗口，最后以 `--windowingMode 4` 打开探针读取自身界面。
+- 10/10 轮确认 `dumpsys activity activities` 同时存在 `split-screen-primary` 与 `split-screen-secondary`（并留存实际分屏截图）。
+- 系统事件：每轮 1–2 秒内对 `com.baidu.searchbox` 与 `com.quark.browser` **均产生 `ACTIVITY_RESUMED`**，说明分屏下存在多个同时处于恢复态的 Activity。
+- 探针结果：10/10 显示「根据最近使用事件推断 / `com.quark.browser` / `ACTIVITY_RESUMED`」，只取末条 RESUMED 包名，**未按第 4 节与 AGENTS.md 要求输出 UNKNOWN**。
+- 附加观察：交替主副应用顺序（夸克主、百度副）的 5 轮未能建立分屏，说明该 OEM 分屏重建对启动顺序敏感；不影响上述 10 轮有效分屏结论。
+- **判定：不通过（暴露代码缺口）**。`ForegroundEventReducer` 当前仅按时间戳取最后一条 RESUMED，不检测多窗口/并发 RESUMED。后续若进入 M2，必须先增加多窗口状态检测或并发 RESUMED 判定，状态不明即 UNKNOWN / 暂停，不得推断归属；此项需用户批准后方可改动。
+
+### 10.10 快捷设置面板独立展开 10 轮实测（2026-12-28 09:16–09:19）
+
+- 触发：从状态栏右侧下滑（`input swipe 900 20 900 1000 250`）独立展开 EMUI「控制中心 / 快捷设置」，以 `content-desc="屏幕亮度"`、`content-desc="展开快捷设置"` 确认展开（截图证据留存）。
+- 10/10 轮：展开前、展开中、收起后 `dumpsys usagestats` 末条前台/屏幕事件完全相同（均为 `com.quark.browser / ACTIVITY_RESUMED`，时间戳不变）；探针界面前后一致，10/10 显示「根据最近使用事件推断 / `com.quark.browser`」。
+- **判定：事件边界记录完成、可重复解释**。风险与通知栏相同：系统界面遮挡期间 UsageEvents 不发出前台边界事件，状态机继续保持此前应用为前台；M2 计时规则须对该类系统界面保守处理。
+
+### 10.11 屏幕关闭后台待机实测（2026-12-28 09:20:49–09:35:17，14 分 28 秒）
+
+- 不执行 `am force-stop`，探针保持前台启动后通过电源键熄屏；权限保持 `GET_USAGE_STATS: allow`；测试前 `screen_off_timeout` 临时设为 3600000，结束后恢复 300000。
+- 进程：09:20:41 `pidof com.junctioner.timewise` = 31991；09:27:53、09:35:17 两次采样均为 31991，未回收；`logcat -b crash` 无 timewise 崩溃。
+- 电源状态：`mAwake=false`，`dumpsys deviceidle` 为 `mState=INACTIVE mLightState=IDLE`。
+- 事件：09:20:49 产生 `SCREEN_NON_INTERACTIVE` + `KEYGUARD_SHOWN` 及两个应用的 `ACTIVITY_PAUSED`/`ACTIVITY_STOPPED`；此后 14 分钟内无 `ACTIVITY_RESUMED`，系统仍持续写入 `STANDBY_BUCKET_CHANGED`（09:21:03、09:25:53、09:31:02），无事件断档。
+- 判定：14 分钟熄屏待机下进程存活、授权保持、无错误前台归属。**小时级待机仍未覆盖**；待机结束后因锁屏密码界面未能读取探针 UI，未对解锁后探针内部状态作推断。
