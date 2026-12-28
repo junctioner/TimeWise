@@ -136,6 +136,30 @@ class ForegroundTimerEngineTest {
     }
 
     @Test
+    fun delayedSamplingAfterCycleBoundaryClosesPreviousCycleAtExactBoundary() {
+        val startWall = dayStartMillis("2026-12-28") + 23 * 60 * 60_000L + 59 * 60_000L
+        val clock = FixedClock(elapsedMs = 0L, wallMs = startWall)
+        val engine = engine(clock)
+        engine.process(state("com.example.managed", timeMillis = startWall))
+
+        // Sampling resumes five minutes after midnight. The prior session must
+        // stop at midnight, not at the two-minute event-lag cutoff.
+        val boundary = dayStartMillis("2026-12-29")
+        clock.elapsedMs = 6 * 60_000L
+        clock.wallMs = boundary + 5 * 60_000L
+        val decisions = engine.process(
+            state("com.example.managed", timeMillis = clock.wallMs)
+        )
+
+        val close = (decisions[1] as TimerDecision.CloseSession).close
+        assertEquals(60L, close.elapsedSeconds)
+        assertEquals(60_000L, close.endElapsedMs)
+        val open = decisions[2] as TimerDecision.OpenSession
+        assertEquals(6 * 60_000L, open.segment.startElapsedMs)
+        assertEquals("2026-12-29", open.segment.cycleId)
+    }
+
+    @Test
     fun interruptClosesSessionAsInvalid() {
         val clock = FixedClock()
         val engine = engine(clock)
