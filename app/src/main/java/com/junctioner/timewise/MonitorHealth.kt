@@ -30,13 +30,14 @@ import java.util.Locale
 data class MonitorHealthSnapshot(
     val serviceStarted: Boolean,
     val lastSampleAt: Long,
+    val lastSampleElapsed: Long,
     val lastPackage: String?,
     val lastEventType: String?,
     val lastError: String?
 ) {
     fun isHealthy(nowElapsed: Long = SystemClock.elapsedRealtime()): Boolean =
         serviceStarted && lastError == null && lastSampleAt > 0L &&
-            nowElapsed - lastSampleAt in 0..15_000L
+            nowElapsed - lastSampleElapsed in 0..15_000L
 }
 
 object MonitorHealthStore {
@@ -85,6 +86,7 @@ object MonitorHealthStore {
         return MonitorHealthSnapshot(
             serviceStarted = p.getBoolean(KEY_RUNNING, false),
             lastSampleAt = p.getLong(KEY_SAMPLE_WALL, 0L),
+            lastSampleElapsed = p.getLong(KEY_SAMPLE_ELAPSED, 0L),
             lastPackage = p.getString(KEY_PACKAGE, null),
             lastEventType = p.getString(KEY_EVENT, null),
             lastError = p.getString(KEY_ERROR, null)
