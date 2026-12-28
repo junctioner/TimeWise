@@ -70,7 +70,16 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
     LaunchedEffect(database, refreshKey) {
         try {
             managedApps = withContext(Dispatchers.IO) {
-                database.managedAppDao().listAll().associateBy { it.packageName }
+                val today = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
+                val dao = database.managedAppDao()
+                val current = dao.listAll()
+                current
+                    .filter {
+                        it.managementStatus == ManagementStatus.ACTIVE &&
+                            it.effectiveFromDate > today
+                    }
+                    .forEach { dao.upsert(it.copy(effectiveFromDate = today)) }
+                dao.listAll().associateBy { it.packageName }
             }
             managementError = null
         } catch (t: Throwable) {
@@ -106,7 +115,7 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
             try {
                 withContext(Dispatchers.IO) {
                     val now = System.currentTimeMillis()
-                    val nextDay = LocalDate.now().plusDays(1).format(dateFormatter)
+                    val today = LocalDate.now().format(dateFormatter)
                     val entity = if (existing?.managementStatus == ManagementStatus.ACTIVE) {
                         existing.copy(managementStatus = ManagementStatus.REMOVED)
                     } else {
@@ -115,7 +124,7 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
                             appLabel = app.label,
                             addedAtMs = now,
                             managementStatus = ManagementStatus.ACTIVE,
-                            effectiveFromDate = nextDay
+                            effectiveFromDate = today
                         )
                     }
                     database.managedAppDao().upsert(entity)
@@ -243,7 +252,7 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
                         )
                         Text("应用数量：${apps.size}", style = MaterialTheme.typography.bodySmall)
                         Text(
-                            "加入管理的应用从次日开始计时；移除管理不会删除已有历史记录。",
+                            "加入管理后立即开始计时；移除管理不会删除已有历史记录。",
                             style = MaterialTheme.typography.bodySmall
                         )
                         OutlinedButton(onClick = onRefresh) {
