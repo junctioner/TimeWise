@@ -132,6 +132,8 @@ class TimerCoordinatorRecoveryTest {
                     .listForCycleAndPackage(cycle1, "test.package")
                     .single()
                 assertEquals(SessionEndStatus.VALID, closed.endStatus)
+                assertEquals(60L, MonotonicBasis.decode(closed.monotonicBasis).elapsedSeconds)
+                // M2 daily usage is derived from VALID usage_sessions; M3 limit snapshots stay untouched.
                 assertNull(database.dailyStatisticDao().get(cycle1, "test.package"))
                 val unchangedRule = database.limitRuleDao().get("test.package")
                 assertEquals(120L, unchangedRule?.pendingLimitSeconds)
