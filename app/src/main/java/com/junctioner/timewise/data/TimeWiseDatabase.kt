@@ -1,6 +1,7 @@
 package com.junctioner.timewise.data
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -56,7 +57,52 @@ abstract class TimeWiseDatabase : RoomDatabase() {
             override fun onOpen(db: SupportSQLiteDatabase) {
                 // Remove the earlier ineffective NULL-key index if it exists.
                 db.execSQL("DROP INDEX IF EXISTS idx_usage_sessions_active")
+                closeDuplicateActiveSessions(db)
                 db.execSQL(ACTIVE_SESSION_INDEX)
+            }
+        }
+
+        /**
+         * A database created by an earlier build may already contain multiple active rows:
+         * the old UNIQUE(session_end_ms) index did not reject multiple NULL values.
+         * Preserve every row, but invalidate all overlapping active rows before installing
+         * the stronger invariant. Their elapsedRealtime basis cannot be trusted after a
+         * process boundary, so no unconfirmed interval is counted.
+         */
+        private fun closeDuplicateActiveSessions(db: SupportSQLiteDatabase) {
+            val activeRows = mutableListOf<Pair<Long, String>>()
+            db.query(
+                "SELECT session_id, monotonic_basis FROM usage_sessions WHERE session_end_ms IS NULL"
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    activeRows += cursor.getLong(0) to cursor.getString(1)
+                }
+            }
+            if (activeRows.size <= 1) return
+
+            val nowWallMs = System.currentTimeMillis()
+            val nowElapsedMs = SystemClock.elapsedRealtime()
+            db.beginTransaction()
+            try {
+                for ((sessionId, rawBasis) in activeRows) {
+                    val decoded = runCatching { MonotonicBasis.decode(rawBasis) }.getOrNull()
+                    val closedBasis = decoded?.let {
+                        it.copy(endElapsedMs = maxOf(it.startElapsedMs, nowElapsedMs))
+                    } ?: MonotonicBasis(
+                        startElapsedMs = nowElapsedMs,
+                        endElapsedMs = nowElapsedMs,
+                        accumulatedSeconds = 0
+                    )
+                    db.execSQL(
+                        "UPDATE usage_sessions SET session_end_ms = ?, monotonic_basis = ?, " +
+                            "end_reason = 'PROCESS_RESTART', end_status = 'INVALID' " +
+                            "WHERE session_id = ? AND session_end_ms IS NULL",
+                        arrayOf(nowWallMs, closedBasis.encode(), sessionId)
+                    )
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
             }
         }
 
