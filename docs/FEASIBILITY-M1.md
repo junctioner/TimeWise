@@ -1,6 +1,6 @@
 # TimeWise V1.0 — 技术可行性核查与 M1 验证计划
 
-> 状态：PCT-AL10（Android 10 / API 29）核心前台识别、授权撤销/恢复、桌面/系统设置、锁屏/息屏/亮屏/解锁、快捷设置独立展开均已 10/10 可重复验证通过；分屏/多窗口 10/10 实测**不通过**（暴露多窗口未做 UNKNOWN 降级的代码缺口）；后台待机完成 14 分钟实测（小时级未覆盖）。详见第 10.8–10.11 节。画中画、系统权限弹窗、API 26–28 与小时级待机仍暂缓；M1 全量未宣告完成，未进入 M2。
+> 状态：PCT-AL10（Android 10 / API 29）核心前台识别、授权撤销/恢复、桌面/系统设置、锁屏/息屏/亮屏/解锁、快捷设置独立展开均已 10/10 可重复验证通过；后台待机完成 14 分钟实测（小时级未覆盖）。分屏/多窗口 10/10 实测暴露的 UNKNOWN 降级缺口已按批准修复并通过 21/21 单测，**真机复测待设备解锁**，见第 10.12 节。画中画、系统权限弹窗、API 26–28 与小时级待机仍暂缓；M1 全量未宣告完成，未进入 M2。
 > 范围：只核查 PRD 已确认的核心能力；前台识别技术路线已按用户确认改为 UsageStatsManager。
 
 ## 1. 初步结论
@@ -203,3 +203,12 @@
 - 电源状态：`mAwake=false`，`dumpsys deviceidle` 为 `mState=INACTIVE mLightState=IDLE`。
 - 事件：09:20:49 产生 `SCREEN_NON_INTERACTIVE` + `KEYGUARD_SHOWN` 及两个应用的 `ACTIVITY_PAUSED`/`ACTIVITY_STOPPED`；此后 14 分钟内无 `ACTIVITY_RESUMED`，系统仍持续写入 `STANDBY_BUCKET_CHANGED`（09:21:03、09:25:53、09:31:02），无事件断档。
 - 判定：14 分钟熄屏待机下进程存活、授权保持、无错误前台归属。**小时级待机仍未覆盖**；待机结束后因锁屏密码界面未能读取探针 UI，未对解锁后探针内部状态作推断。
+
+### 10.12 分屏 UNKNOWN 降级缺口修复（2026-12-28 10:00，待真机复测）
+
+- 用户批准改动 `ForegroundEventReducer` 后实施。新增 `CONCURRENT_RESUME_WINDOW_MILLIS = 5000L` 与 `AMBIGUOUS_MULTI_WINDOW` 状态：
+  - 当不同包在 5 秒内先后 `ACTIVITY_RESUMED` / `MOVE_TO_FOREGROUND` 且先前包未 `ACTIVITY_PAUSED` / `MOVE_TO_BACKGROUND` 时，判定为并发恢复（分屏/多窗口/画中画），输出 `UNKNOWN`（`packageName=null`，`eventType=AMBIGUOUS_MULTI_WINDOW`），不再取末条 RESUMED 推断归属。
+  - 若先前包的 PAUSED 在窗口内到达，则按延迟 PAUSED 的正常单窗口切换处理，保留已验证的切换容错。
+  - 歧义状态在重叠重放中幂等保持，仅在 `SCREEN_*` / `KEYGUARD_*` 边界后重新评估；单条迟到的 RESUMED 不能自行解除歧义。
+- 单测：新增 5 个用例，`:app:testDebugUnitTest :app:assembleDebug` **BUILD SUCCESSFUL，21 tests / 0 failures / 0 errors**；新 APK 已安装到 PCT-AL10。
+- **真机复测未完成**：设备锁屏，用户提供的 316789 经 `input text`、数字 `keyevent`、屏幕键盘点击三种方式均校验失败（剩余 1 次机会未再尝试），无法读取探针 UI。10/10 轮正常切换与 10/10 轮分屏复测待用户手动解锁后执行；在复测完成前，10.9 节缺口**不宣告闭环**。

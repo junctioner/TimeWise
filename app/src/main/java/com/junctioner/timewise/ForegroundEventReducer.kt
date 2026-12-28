@@ -12,6 +12,9 @@ package com.junctioner.timewise
  * diagnostic screen never overwrites the inferred third-party foreground app.
  * A third-party pause immediately preceding the probe's own resume is likewise
  * ignored, because it is caused by opening the diagnostic screen.
+ * When two different packages resume without the previous one pausing, multiple
+ * windows (split-screen / multi-window / PiP) may hold focus at the same time;
+ * the state is then reported as UNKNOWN instead of guessing the last package.
  */
 enum class ProbeEventKind {
     ACTIVITY_RESUMED,
@@ -41,6 +44,12 @@ object ForegroundEventReducer {
     /** Maximum gap between a third-party pause and the probe's own resume that is treated as probe-open induced. */
     const val SELF_RESUME_PAUSE_TOLERANCE_MILLIS = 1000L
 
+    /** Maximum gap within which two different resumes without a pause indicate concurrent windows. */
+    const val CONCURRENT_RESUME_WINDOW_MILLIS = 5000L
+
+    /** State transition name used when concurrent resumed apps make the foreground ambiguous. */
+    const val AMBIGUOUS_MULTI_WINDOW = "AMBIGUOUS_MULTI_WINDOW"
+
     fun reduce(
         initial: ForegroundState,
         events: List<ProbeEvent>,
@@ -56,37 +65,101 @@ object ForegroundEventReducer {
             .filter { ownPackageName == null || it.packageName != ownPackageName }
             .sortedBy { it.timestamp }
 
-        return newEvents.fold(initial) { state, event ->
+        var state = initial
+        var openResume: Pair<String, Long>? =
+            initial.packageName?.let { it to initial.eventTimeMillis }
+        // A different package resumed while openResume was still active. Only a
+        // prompt pause of that previous package resolves it as an ordinary
+        // switch with a delayed pause; anything else means multiple windows may
+        // be resumed at once, so the foreground must stay UNKNOWN.
+        var pendingPreviousResume: Pair<String, Long>? = null
+        // A multi-window ambiguity is only re-evaluated after a screen/keyguard
+        // boundary; a lone later RESUMED event cannot by itself prove that the
+        // other window is gone, so replay stays conservative and idempotent.
+        var ambiguous = initial.eventType == AMBIGUOUS_MULTI_WINDOW
+
+        fun confirmAmbiguity(timestamp: Long) {
+            pendingPreviousResume = null
+            openResume = null
+            ambiguous = true
+            state = ForegroundState(null, AMBIGUOUS_MULTI_WINDOW, timestamp)
+        }
+
+        for (event in newEvents) {
             when (event.kind) {
-                    ProbeEventKind.ACTIVITY_RESUMED,
-                    ProbeEventKind.MOVE_TO_FOREGROUND -> {
-                        val packageName = event.packageName
-                        if (packageName.isNullOrBlank()) state
-                        else ForegroundState(packageName, event.kind.name, event.timestamp)
+                ProbeEventKind.ACTIVITY_RESUMED,
+                ProbeEventKind.MOVE_TO_FOREGROUND -> {
+                    if (ambiguous) continue
+                    val packageName = event.packageName
+                    if (packageName.isNullOrBlank()) continue
+                    if (pendingPreviousResume != null) {
+                        // Another resume arrived instead of the previous app's
+                        // pause: two windows can be active simultaneously.
+                        confirmAmbiguity(event.timestamp)
+                        continue
                     }
-
-                    ProbeEventKind.ACTIVITY_PAUSED,
-                    ProbeEventKind.MOVE_TO_BACKGROUND -> {
-                        // Opening the diagnostic screen pauses the previous app
-                        // immediately before the probe's own resume. That pause
-                        // must not clear the inferred third-party foreground app.
-                        val causedByProbeOpen = selfResumeTimeMillis != null &&
-                            event.timestamp <= selfResumeTimeMillis &&
-                            selfResumeTimeMillis - event.timestamp <= SELF_RESUME_PAUSE_TOLERANCE_MILLIS
-                        if (causedByProbeOpen) state
-                        else if (event.packageName != null && event.packageName == state.packageName) {
-                            ForegroundState(null, event.kind.name, event.timestamp)
-                        } else state
+                    val open = openResume
+                    if (open != null && open.first != packageName &&
+                        event.timestamp - open.second <= CONCURRENT_RESUME_WINDOW_MILLIS
+                    ) {
+                        pendingPreviousResume = open
+                    } else {
+                        openResume = packageName to event.timestamp
                     }
+                    state = ForegroundState(packageName, event.kind.name, event.timestamp)
+                }
 
-                    ProbeEventKind.SCREEN_NON_INTERACTIVE,
-                    ProbeEventKind.SCREEN_INTERACTIVE,
-                    ProbeEventKind.KEYGUARD_SHOWN,
-                    ProbeEventKind.KEYGUARD_HIDDEN ->
-                        ForegroundState(null, event.kind.name, event.timestamp)
+                ProbeEventKind.ACTIVITY_PAUSED,
+                ProbeEventKind.MOVE_TO_BACKGROUND -> {
+                    if (ambiguous) continue
+                    // Opening the diagnostic screen pauses the previous app
+                    // immediately before the probe's own resume. That pause
+                    // must not clear the inferred third-party foreground app.
+                    val causedByProbeOpen = selfResumeTimeMillis != null &&
+                        event.timestamp <= selfResumeTimeMillis &&
+                        selfResumeTimeMillis - event.timestamp <= SELF_RESUME_PAUSE_TOLERANCE_MILLIS
+                    if (causedByProbeOpen) continue
+                    val packageName = event.packageName
+                    val pending = pendingPreviousResume
+                    if (pending != null) {
+                        if (packageName == pending.first &&
+                            event.timestamp - pending.second <= CONCURRENT_RESUME_WINDOW_MILLIS
+                        ) {
+                            // Delayed pause of the previous app confirms a
+                            // single-window switch; openResume is the newer app.
+                            pendingPreviousResume = null
+                        } else {
+                            confirmAmbiguity(event.timestamp)
+                        }
+                        continue
+                    }
+                    if (packageName != null && packageName == state.packageName) {
+                        openResume = null
+                        state = ForegroundState(null, event.kind.name, event.timestamp)
+                    } else if (packageName != null && packageName == openResume?.first) {
+                        openResume = null
+                    }
+                }
 
-                ProbeEventKind.OTHER -> state
+                ProbeEventKind.SCREEN_NON_INTERACTIVE,
+                ProbeEventKind.SCREEN_INTERACTIVE,
+                ProbeEventKind.KEYGUARD_SHOWN,
+                ProbeEventKind.KEYGUARD_HIDDEN -> {
+                    openResume = null
+                    pendingPreviousResume = null
+                    ambiguous = false
+                    state = ForegroundState(null, event.kind.name, event.timestamp)
+                }
+
+                ProbeEventKind.OTHER -> Unit
             }
         }
+
+        // An unresolved concurrent resume means the previous app never paused:
+        // do not guess a single foreground app from the last event timestamp.
+        if (pendingPreviousResume != null) {
+            confirmAmbiguity(state.eventTimeMillis)
+        }
+        return state
     }
 }
