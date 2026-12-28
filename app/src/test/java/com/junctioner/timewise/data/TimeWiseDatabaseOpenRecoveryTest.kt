@@ -30,7 +30,7 @@ class TimeWiseDatabaseOpenRecoveryTest {
     }
 
     @Test
-    fun openingLegacyDatabaseClosesDuplicateActiveRowsAndInstallsUniqueIndex() = runBlocking {
+    fun openingLegacyDatabaseClosesDuplicateActiveRowsAndInstallsUniqueIndex(): Unit {\n        runBlocking {
         val firstBuild = TimeWiseDatabase.build(context)
         firstBuild.managedAppDao().upsert(
             ManagedAppEntity(
@@ -97,6 +97,7 @@ class TimeWiseDatabaseOpenRecoveryTest {
             }
         } finally {
             reopened.close()
+        }
         }
     }
 }
