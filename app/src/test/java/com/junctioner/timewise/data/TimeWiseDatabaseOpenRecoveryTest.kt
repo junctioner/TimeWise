@@ -81,8 +81,10 @@ class TimeWiseDatabaseOpenRecoveryTest {
 
             assertEquals(2, recovered.size)
             assertFalse(recovered.any { it.sessionEndMs == null })
-            assertEquals(recovered[0].sessionStartMs, recovered[0].sessionEndMs)
-            assertEquals(recovered[1].sessionStartMs, recovered[1].sessionEndMs)
+            assertEquals("first duplicate row must not end before its future start marker",
+                recovered[0].sessionStartMs, recovered[0].sessionEndMs)
+            assertEquals("second duplicate row must not end before its future start marker",
+                recovered[1].sessionStartMs, recovered[1].sessionEndMs)
             assertEquals(2, recovered.count { it.endReason == SessionEndReason.PROCESS_RESTART })
             assertEquals(2, recovered.count { it.endStatus == SessionEndStatus.INVALID })
             assertEquals(37L, MonotonicBasis.decode(recovered[0].monotonicBasis).elapsedSeconds)
