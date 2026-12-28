@@ -252,6 +252,24 @@ class ForegroundTimerEngineTest {
     }
 
     @Test
+    fun interruptAfterWallClockRollbackNeverPersistsEndBeforeSessionStart() {
+        val startWall = dayStartMillis("2026-12-28") + 60_000L
+        val clock = FixedClock(elapsedMs = 10_000L, wallMs = startWall)
+        val engine = engine(clock)
+        engine.process(state("com.example.managed", timeMillis = startWall))
+
+        clock.elapsedMs += 2_000L
+        clock.wallMs = dayStartMillis("2026-12-28")
+        val close = (engine.interrupt(SessionEndReason.MONITOR_UNAVAILABLE)
+            .single() as TimerDecision.CloseSession).close
+
+        assertEquals(startWall, close.endWallMs)
+        assertEquals(12_000L, close.endElapsedMs)
+        assertEquals(2L, close.elapsedSeconds)
+        assertTrue(close.endWallMs >= close.segment.startWallMs)
+    }
+
+    @Test
     fun interruptClosesSessionAsInvalid() {
         val clock = FixedClock()
         val engine = engine(clock)
