@@ -1,6 +1,6 @@
 # TimeWise V1.0 — 技术可行性核查与 M1 验证计划
 
-> 状态：PCT-AL10（Android 10 / API 29）核心前台识别、授权撤销/恢复、桌面/系统设置、锁屏/息屏/亮屏/解锁、快捷设置独立展开均已 10/10 可重复验证通过；后台待机完成 14 分钟实测（小时级未覆盖）。分屏/多窗口 10/10 实测暴露的 UNKNOWN 降级缺口已按批准修复，23/23 单测通过并完成 5 轮正常切换 + 5 轮真实分屏复测，见第 10.12 节。画中画、系统权限弹窗、API 26–28 与小时级待机仍暂缓；M1 全量未宣告完成，未进入 M2。
+> 状态：PCT-AL10（Android 10 / API 29）核心前台识别、授权撤销/恢复、桌面/系统设置、锁屏/息屏/亮屏/解锁、快捷设置独立展开均已 10/10 可重复验证通过；后台待机完成 14 分钟实测（小时级未覆盖）。分屏/多窗口 10/10 实测暴露的 UNKNOWN 降级缺口已按批准修复，23/23 单测通过并完成 5 轮正常切换 + 5 轮真实分屏复测，见第 10.12 节。系统权限弹窗完成 1 次触发探测（见 10.13）；画中画 1 次探测未能建立真实小窗，仍无实测结论；API 26–28 与小时级待机仍暂缓。M1 全量未宣告完成，未进入 M2。
 > 范围：只核查 PRD 已确认的核心能力；前台识别技术路线已按用户确认改为 UsageStatsManager。
 
 ## 1. 初步结论
@@ -217,3 +217,23 @@
   - 真实分屏 5/5：`dumpsys activity activities` 同时出现 `split-screen-primary` 与 `split-screen-secondary`，探针均显示「无法确认前台应用（UNKNOWN）」，不再推断为末条 RESUMED 的包名。分屏窗口较小导致诊断页仅渲染到「识别状态」一行，不影响 UNKNOWN 判定。
   - 退出分屏后 1 次正常切换：探针恢复显示 `com.quark.browser / ACTIVITY_RESUMED`，确认歧义可解除。
 - **判定：10.9 节暴露的分屏 UNKNOWN 缺口已闭环**。边界：画中画、系统权限弹窗、API 26–28 与小时级待机仍暂缓；通知栏/控制中心/输入法期间无前台边界事件按用户决定不再作为待考虑风险或 M2 额外处理项（见 10.3、10.10），M2 通用保守规则不变。设备已恢复 `split_screen_mode=0`、`screen_off_timeout=300000ms`、`GET_USAGE_STATS: allow`。
+
+### 10.13 系统权限弹窗与画中画各 1 次探测（2026-12-28 10:25–10:30）
+
+用户要求「画中画和权限弹窗先各跑一次，结果出来再定」。本次只做探测与记录，未修改代码、未改 PRD、未改业务规则。
+
+**A. 系统权限弹窗（1 次，触发成功）**
+
+- 触发：临时撤销 `com.huawei.camera` 的 `android.permission.CAMERA`（原 `GRANTED_BY_DEFAULT`），启动 `com.huawei.camera/com.huawei.camera`。系统窗口为 `com.android.permissioncontroller/com.android.packageinstaller.permission.ui.GrantPermissionsActivity`，`Intent act=android.content.pm.action.REQUEST_PERMISSIONS`，`taskRootPackage=com.huawei.camera`。
+- 系统事件（10:26:59，状态转换时间 `1798424819707`）：`ACTIVITY_RESUMED com.huawei.camera` → `ACTIVITY_PAUSED com.huawei.camera` → `ACTIVITY_RESUMED com.android.permissioncontroller`。随后打开探针，探针 UI 显示「识别状态：根据最近使用事件推断 / 最近识别的包名：`com.android.permissioncontroller` / `ACTIVITY_RESUMED` / `1798424819707`」，与系统事件一致；打开探针产生 `ACTIVITY_PAUSED com.android.permissioncontroller` → `ACTIVITY_RESUMED com.junctioner.timewise`。
+- 判定：**权限弹窗与通知栏/控制中心/输入法不同，会产生明确的前台边界事件 `ACTIVITY_PAUSED` + `ACTIVITY_RESUMED`（`com.android.permissioncontroller`）**。单次事件边界与探针输出一致、可解释；仅 1 次，未达到第 6 节每项 ≥10 次的可重复验证门槛，后续是否补测或按系统界面规则处理由用户决定。本次未改代码与 M2 规则。
+
+**B. 画中画（1 次探测，未能建立真实画中画窗口）**
+
+- 环境：PCT-AL10 / API 29，`GET_USAGE_STATS: allow`。同一轮内尝试 4 种触发路径：
+  1. 本地视频 `content://media/external/video/media/82875` → `com.huawei.himovie` 全屏播放 → 按 Home：系统建立 `TaskRecord{... A=10050:com.huawei.himovie.pip ...}` 且 Activity 带 `supportsEnterPipOnTaskSwitch: true`，但窗口仍为 `mWindowingMode=fullscreen`、`mViewVisibility=0x8`、`mHasSurface=false`，`mResumedActivity=com.huawei.android.launcher`，未进入 PINNED 小窗；UsageEvents 为 himovie PAUSED → launcher RESUMED。
+  2. `am start --windowingMode 2` 启动同一视频：被系统忽略，无新事件。
+  3. 最近任务点击系统控件 `com.huawei.android.launcher:id/splitscreen_task`（`content-desc="点击启动悬浮窗"`）：创建 `com.huawei.himovie.pip` 任务并产生 `10:29:44 ACTIVITY_RESUMED com.huawei.himovie`（此前 `10:29:21 launcher ACTIVITY_RESUMED` 且 launcher 未 PAUSED，间隔 23 秒）；窗口未变为 pinned，随后回到 `com.huawei.himovie/...LocalVideoActivity` 全屏列表，截图确认无悬浮小窗。
+  4. YouTube VIEW intent 打开视频链接并按 Home：Activity 带 `supportsEnterPipOnTaskSwitch: true`，但 `dumpsys media_session` 无 `state=PLAYING`（视频未播放），按 Home 后仅 youtube PAUSED → launcher RESUMED，未进入 PiP。
+- 判定：**未能建立真实画中画窗口，PiP 仍无实测结论**。10:29:21 launcher RESUMED → 10:29:44 himovie RESUMED（间隔 23 秒、launcher 未 PAUSED）的事件序列因无法确认对应真实 PiP 小窗，不作为有效 PiP 证据；仅作为「超过 5 秒歧义窗口后迟到 RESUMED」的观察记录，不据此改动状态机。
+- 设备恢复：`GET_USAGE_STATS: allow`、`split_screen_mode=0`、`float_task_state=0`、`screen_off_timeout=300000ms`；临时撤销的 `com.huawei.camera` CAMERA 与 `com.baidu.BaiduMap` 定位权限均已恢复原值（含 flags）。
