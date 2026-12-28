@@ -69,6 +69,22 @@ class ForegroundStatePolicyTest {
     }
 
     @Test
+    fun preservesKnownInterruptionReasonWhenForegroundPackageIsAbsent() {
+        val now = 1_000_000L
+        val screenOff = ForegroundStatePolicy.resolve(
+            null, "SCREEN_NON_INTERACTIVE", now - 100L, now, false
+        )
+        val locked = ForegroundStatePolicy.resolve(
+            null, "KEYGUARD_SHOWN", now - 100L, now, false
+        )
+
+        assertEquals(null, screenOff.packageName)
+        assertEquals("SCREEN_NON_INTERACTIVE", screenOff.eventType)
+        assertEquals("KEYGUARD_SHOWN", locked.eventType)
+        assertEquals(now, screenOff.eventTimeMillis)
+    }
+
+    @Test
     fun missingPackageOrTimestampProducesUnknownState() {
         val now = 1_000_000L
         val missingPackage = ForegroundStatePolicy.resolve(
@@ -79,6 +95,7 @@ class ForegroundStatePolicyTest {
         )
 
         assertEquals(null, missingPackage.packageName)
+        assertEquals("NO_FOREGROUND_EVENT", missingPackage.eventType)
         assertEquals(null, missingTimestamp.packageName)
     }
 
