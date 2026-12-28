@@ -86,8 +86,11 @@ abstract class TimeWiseDatabase : RoomDatabase() {
             try {
                 for ((sessionId, rawBasis) in activeRows) {
                     val decoded = runCatching { MonotonicBasis.decode(rawBasis) }.getOrNull()
+                    // These legacy active rows cross a process boundary. Preserve
+                    // only known accumulated time; do not count elapsedRealtime since
+                    // the old process stopped as usage.
                     val closedBasis = decoded?.let {
-                        it.copy(endElapsedMs = maxOf(it.startElapsedMs, nowElapsedMs))
+                        it.copy(endElapsedMs = it.startElapsedMs)
                     } ?: MonotonicBasis(
                         startElapsedMs = nowElapsedMs,
                         endElapsedMs = nowElapsedMs,
