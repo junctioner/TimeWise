@@ -9,14 +9,11 @@ import com.junctioner.timewise.data.SessionEndStatus
 import com.junctioner.timewise.data.TimeWiseDatabase
 import com.junctioner.timewise.data.TimeWiseSettingsFormat
 import com.junctioner.timewise.data.UsageSessionEntity
-import com.junctioner.timewise.limit.LimitManager
-import com.junctioner.timewise.limit.LimitOutcome
 
 /**
- * 计时引擎与 Room 的桥接层：所有会话写入与统计累加在同一数据库事务内完成。
+ * M2 计时引擎与 Room 会话记录桥接层；会话关闭与新会话开启在同一事务内完成。
  *
  * - 新增受控应用次日生效：effective_from_date <= cycle_id 才纳入计时（PRD 2.1.2）。
- * - 每日统计仅累加 end_status = VALID 的会话秒数，按 (cycle_id, package_name) 归档。
  * - 进程重启恢复：把遗留活跃会话以 PROCESS_RESTART / INVALID 关闭，不补计不可确认区间；
  *   之后由重新确认的前台状态开启新会话（PRD 6.3）。
  */
@@ -27,14 +24,6 @@ class TimerCoordinator(
     private val resetHourProvider: () -> Int = { TimeWiseSettingsFormat.DEFAULT_DAILY_RESET_HOUR },
     private val resetMinuteProvider: () -> Int = { TimeWiseSettingsFormat.DEFAULT_DAILY_RESET_MINUTE }
 ) {
-    val limitManager: LimitManager = LimitManager(
-        managedAppDao = database.managedAppDao(),
-        limitRuleDao = database.limitRuleDao(),
-        extraAuthorizationDao = database.extraAuthorizationDao(),
-        dailyStatisticDao = database.dailyStatisticDao(),
-        runInTransaction = { block -> database.withTransaction(block) }
-    )
-
     private val eligibilitySnapshot = LinkedHashMap<String, String>()
     private val engine = ForegroundTimerEngine(
         clock = clock,
@@ -84,8 +73,8 @@ class TimerCoordinator(
         recoveryRequired = false
     }
 
-    /** 处理一次前台状态更新并落库；返回本次有效前台结算产生的限额结果（若有）。 */
-    suspend fun onForegroundState(state: ForegroundState): LimitOutcome? {
+    /** 处理一次前台状态更新并将会话决策落库。 */
+    suspend fun onForegroundState(state: ForegroundState) {
         if (recoveryRequired) restore()
         refreshEligibility()
         val decisions = engine.process(state, resetHourProvider(), resetMinuteProvider())
@@ -107,13 +96,11 @@ class TimerCoordinator(
         }
     }
 
-    private suspend fun apply(decisions: List<TimerDecision>): LimitOutcome? {
-        if (decisions.isEmpty()) return null
+    private suspend fun apply(decisions: List<TimerDecision>) {
+        if (decisions.isEmpty()) return
         var nextActiveSessionId = activeSessionId
-        var outcome: LimitOutcome? = null
         try {
-            limitManager.transact {
-                // 顺序：先结算上一周期有效会话（含延长消耗），再切换周期（授权过期、次日限额生效），最后开启新会话。
+            database.withTransaction {
                 for (decision in decisions.filterIsInstance<TimerDecision.CloseSession>()) {
                     val close = decision.close
                     val entity = UsageSessionEntity(
@@ -136,16 +123,6 @@ class TimerCoordinator(
                         database.usageSessionDao().update(entity)
                     }
                     nextActiveSessionId = null
-                    if (close.status == SessionEndStatus.VALID && close.elapsedSeconds > 0L) {
-                        outcome = LimitOutcome(
-                            cycleId = close.segment.cycleId,
-                            packageName = close.segment.packageName,
-                            evaluation = limitManager.applyValidUsageInTransaction(close)
-                        )
-                    }
-                }
-                for (decision in decisions.filterIsInstance<TimerDecision.CycleChanged>()) {
-                    limitManager.onCycleChangedInTransaction(decision.boundary.cycleId)
                 }
                 for (decision in decisions.filterIsInstance<TimerDecision.OpenSession>()) {
                     val segment = decision.segment
@@ -170,6 +147,6 @@ class TimerCoordinator(
             throw t
         }
         activeSessionId = nextActiveSessionId
-        return outcome
+    }
     }
 }
