@@ -113,4 +113,44 @@ class ForegroundStatePolicyTest {
         val close = (closed.single() as com.junctioner.timewise.timer.TimerDecision.CloseSession).close
         assertEquals(600L, close.elapsedSeconds)
     }
+
+    @Test
+    fun retainedForegroundTriggersCycleChangeAtCurrentSampleAfterMidnight() {
+        val dayStart = java.time.LocalDate.parse("2026-12-28")
+            .atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val clock = object : com.junctioner.timewise.timer.TimerClock {
+            var elapsed = 0L
+            var wall = dayStart + 23 * 60 * 60_000L + 59 * 60_000L
+            override fun elapsedRealtimeMs(): Long = elapsed
+            override fun wallClockMs(): Long = wall
+        }
+        val engine = com.junctioner.timewise.timer.ForegroundTimerEngine(
+            clock = clock,
+            isEligible = { packageName, _ -> packageName == "com.example.managed" }
+        )
+        val initial = ForegroundStatePolicy.resolve(
+            "com.example.managed", "ACTIVITY_RESUMED",
+            dayStart, clock.wall, false
+        )
+        engine.process(initial)
+
+        clock.elapsed += 120_000L
+        clock.wall = dayStart + 24 * 60 * 60_000L + 59_000L
+        val retained = ForegroundStatePolicy.resolve(
+            "com.example.managed", "ACTIVITY_RESUMED",
+            dayStart, clock.wall, false
+        )
+        val decisions = engine.process(retained)
+
+        assertEquals(3, decisions.size)
+        assertEquals("2026-12-29", (decisions[0] as com.junctioner.timewise.timer.TimerDecision.CycleChanged).boundary.cycleId)
+        assertEquals(
+            com.junctioner.timewise.data.SessionEndReason.CYCLE_BOUNDARY,
+            (decisions[1] as com.junctioner.timewise.timer.TimerDecision.CloseSession).close.reason
+        )
+        assertEquals(
+            "2026-12-29",
+            (decisions[2] as com.junctioner.timewise.timer.TimerDecision.OpenSession).segment.cycleId
+        )
+    }
 }
