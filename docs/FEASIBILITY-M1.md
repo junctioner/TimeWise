@@ -1,6 +1,6 @@
 # TimeWise V1.0 — 技术可行性核查与 M1 验证计划
 
-> 状态：PCT-AL10（Android 10 / API 29）核心前台识别、授权撤销/恢复、桌面/系统设置、锁屏/息屏/亮屏/解锁、快捷设置独立展开均已 10/10 可重复验证通过；后台待机完成 14 分钟实测（小时级未覆盖）。分屏/多窗口 10/10 实测暴露的 UNKNOWN 降级缺口已按批准修复并通过 21/21 单测，**真机复测待设备解锁**，见第 10.12 节。画中画、系统权限弹窗、API 26–28 与小时级待机仍暂缓；M1 全量未宣告完成，未进入 M2。
+> 状态：PCT-AL10（Android 10 / API 29）核心前台识别、授权撤销/恢复、桌面/系统设置、锁屏/息屏/亮屏/解锁、快捷设置独立展开均已 10/10 可重复验证通过；后台待机完成 14 分钟实测（小时级未覆盖）。分屏/多窗口 10/10 实测暴露的 UNKNOWN 降级缺口已按批准修复，23/23 单测通过并完成 5 轮正常切换 + 5 轮真实分屏复测，见第 10.12 节。画中画、系统权限弹窗、API 26–28 与小时级待机仍暂缓；M1 全量未宣告完成，未进入 M2。
 > 范围：只核查 PRD 已确认的核心能力；前台识别技术路线已按用户确认改为 UsageStatsManager。
 
 ## 1. 初步结论
@@ -189,6 +189,7 @@
 - 探针结果：10/10 显示「根据最近使用事件推断 / `com.quark.browser` / `ACTIVITY_RESUMED`」，只取末条 RESUMED 包名，**未按第 4 节与 AGENTS.md 要求输出 UNKNOWN**。
 - 附加观察：交替主副应用顺序（夸克主、百度副）的 5 轮未能建立分屏，说明该 OEM 分屏重建对启动顺序敏感；不影响上述 10 轮有效分屏结论。
 - **判定：不通过（暴露代码缺口）**。`ForegroundEventReducer` 当前仅按时间戳取最后一条 RESUMED，不检测多窗口/并发 RESUMED。后续若进入 M2，必须先增加多窗口状态检测或并发 RESUMED 判定，状态不明即 UNKNOWN / 暂停，不得推断归属；此项需用户批准后方可改动。
+- 修复与复测结果见第 10.12 节：已按批准修复并在真机 5/5 轮分屏复测中输出 UNKNOWN，原缺口闭环。
 
 ### 10.10 快捷设置面板独立展开 10 轮实测（2026-12-28 09:16–09:19）
 
@@ -204,11 +205,15 @@
 - 事件：09:20:49 产生 `SCREEN_NON_INTERACTIVE` + `KEYGUARD_SHOWN` 及两个应用的 `ACTIVITY_PAUSED`/`ACTIVITY_STOPPED`；此后 14 分钟内无 `ACTIVITY_RESUMED`，系统仍持续写入 `STANDBY_BUCKET_CHANGED`（09:21:03、09:25:53、09:31:02），无事件断档。
 - 判定：14 分钟熄屏待机下进程存活、授权保持、无错误前台归属。**小时级待机仍未覆盖**；待机结束后因锁屏密码界面未能读取探针 UI，未对解锁后探针内部状态作推断。
 
-### 10.12 分屏 UNKNOWN 降级缺口修复（2026-12-28 10:00，待真机复测）
+### 10.12 分屏 UNKNOWN 降级缺口修复与复测（2026-12-28 10:00–10:14）
 
 - 用户批准改动 `ForegroundEventReducer` 后实施。新增 `CONCURRENT_RESUME_WINDOW_MILLIS = 5000L` 与 `AMBIGUOUS_MULTI_WINDOW` 状态：
   - 当不同包在 5 秒内先后 `ACTIVITY_RESUMED` / `MOVE_TO_FOREGROUND` 且先前包未 `ACTIVITY_PAUSED` / `MOVE_TO_BACKGROUND` 时，判定为并发恢复（分屏/多窗口/画中画），输出 `UNKNOWN`（`packageName=null`，`eventType=AMBIGUOUS_MULTI_WINDOW`），不再取末条 RESUMED 推断归属。
   - 若先前包的 PAUSED 在窗口内到达，则按延迟 PAUSED 的正常单窗口切换处理，保留已验证的切换容错。
-  - 歧义状态在重叠重放中幂等保持，仅在 `SCREEN_*` / `KEYGUARD_*` 边界后重新评估；单条迟到的 RESUMED 不能自行解除歧义。
-- 单测：新增 5 个用例，`:app:testDebugUnitTest :app:assembleDebug` **BUILD SUCCESSFUL，21 tests / 0 failures / 0 errors**；新 APK 已安装到 PCT-AL10。
-- **真机复测未完成**：设备锁屏，用户提供的 316789 经 `input text`、数字 `keyevent`、屏幕键盘点击三种方式均校验失败（剩余 1 次机会未再尝试），无法读取探针 UI。10/10 轮正常切换与 10/10 轮分屏复测待用户手动解锁后执行；在复测完成前，10.9 节缺口**不宣告闭环**。
+  - 歧义状态在重叠重放中幂等保持；仅在出现真实 PAUSED 且超过歧义窗口后的稳定单一 RESUMED，或 `SCREEN_*` / `KEYGUARD_*` 边界后解除，避免退出分屏后永久停留在 UNKNOWN，也避免单条迟到 RESUMED 过早解除歧义。
+- 单测：新增 7 个用例（含歧义恢复与窗口内保持），`:app:testDebugUnitTest :app:assembleDebug` **BUILD SUCCESSFUL，23 tests / 0 failures / 0 errors**；新 APK 已安装到 PCT-AL10。
+- 真机复测（用户手动解锁后执行，PCT-AL10 / API 29，`GET_USAGE_STATS: allow`）：
+  - 正常双应用切换 5/5：探针均显示「根据最近使用事件推断 / `com.quark.browser` / `ACTIVITY_RESUMED`」，状态转换时间与系统事件一致，无回归。
+  - 真实分屏 5/5：`dumpsys activity activities` 同时出现 `split-screen-primary` 与 `split-screen-secondary`，探针均显示「无法确认前台应用（UNKNOWN）」，不再推断为末条 RESUMED 的包名。分屏窗口较小导致诊断页仅渲染到「识别状态」一行，不影响 UNKNOWN 判定。
+  - 退出分屏后 1 次正常切换：探针恢复显示 `com.quark.browser / ACTIVITY_RESUMED`，确认歧义可解除。
+- **判定：10.9 节暴露的分屏 UNKNOWN 缺口已闭环**。边界：画中画、系统权限弹窗、API 26–28 与小时级待机仍暂缓；通知栏/控制中心/输入法遮挡期间无前台边界事件的风险不变，M2 计时仍须保守处理。设备已恢复 `split_screen_mode=0`、`screen_off_timeout=300000ms`、`GET_USAGE_STATS: allow`。

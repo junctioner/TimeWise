@@ -15,6 +15,9 @@ package com.junctioner.timewise
  * When two different packages resume without the previous one pausing, multiple
  * windows (split-screen / multi-window / PiP) may hold focus at the same time;
  * the state is then reported as UNKNOWN instead of guessing the last package.
+ * Ambiguity clears only after a real pause plus a later single resume beyond the
+ * ambiguity window (or a screen/keyguard boundary), so leaving split-screen
+ * recovers while a persistent multi-window state stays UNKNOWN.
  */
 enum class ProbeEventKind {
     ACTIVITY_RESUMED,
@@ -73,15 +76,16 @@ object ForegroundEventReducer {
         // switch with a delayed pause; anything else means multiple windows may
         // be resumed at once, so the foreground must stay UNKNOWN.
         var pendingPreviousResume: Pair<String, Long>? = null
-        // A multi-window ambiguity is only re-evaluated after a screen/keyguard
-        // boundary; a lone later RESUMED event cannot by itself prove that the
-        // other window is gone, so replay stays conservative and idempotent.
         var ambiguous = initial.eventType == AMBIGUOUS_MULTI_WINDOW
+        var ambiguousAt = initial.eventTimeMillis
+        var sawPauseAfterAmbiguity = false
 
         fun confirmAmbiguity(timestamp: Long) {
             pendingPreviousResume = null
             openResume = null
             ambiguous = true
+            ambiguousAt = timestamp
+            sawPauseAfterAmbiguity = false
             state = ForegroundState(null, AMBIGUOUS_MULTI_WINDOW, timestamp)
         }
 
@@ -89,9 +93,21 @@ object ForegroundEventReducer {
             when (event.kind) {
                 ProbeEventKind.ACTIVITY_RESUMED,
                 ProbeEventKind.MOVE_TO_FOREGROUND -> {
-                    if (ambiguous) continue
                     val packageName = event.packageName
                     if (packageName.isNullOrBlank()) continue
+                    if (ambiguous) {
+                        // A single resume alone cannot prove the other window is
+                        // gone; require a real pause and a later stable resume.
+                        if (sawPauseAfterAmbiguity &&
+                            event.timestamp - ambiguousAt > CONCURRENT_RESUME_WINDOW_MILLIS
+                        ) {
+                            ambiguous = false
+                            sawPauseAfterAmbiguity = false
+                            openResume = packageName to event.timestamp
+                            state = ForegroundState(packageName, event.kind.name, event.timestamp)
+                        }
+                        continue
+                    }
                     if (pendingPreviousResume != null) {
                         // Another resume arrived instead of the previous app's
                         // pause: two windows can be active simultaneously.
@@ -111,7 +127,6 @@ object ForegroundEventReducer {
 
                 ProbeEventKind.ACTIVITY_PAUSED,
                 ProbeEventKind.MOVE_TO_BACKGROUND -> {
-                    if (ambiguous) continue
                     // Opening the diagnostic screen pauses the previous app
                     // immediately before the probe's own resume. That pause
                     // must not clear the inferred third-party foreground app.
@@ -119,6 +134,10 @@ object ForegroundEventReducer {
                         event.timestamp <= selfResumeTimeMillis &&
                         selfResumeTimeMillis - event.timestamp <= SELF_RESUME_PAUSE_TOLERANCE_MILLIS
                     if (causedByProbeOpen) continue
+                    if (ambiguous) {
+                        sawPauseAfterAmbiguity = true
+                        continue
+                    }
                     val packageName = event.packageName
                     val pending = pendingPreviousResume
                     if (pending != null) {
@@ -148,6 +167,7 @@ object ForegroundEventReducer {
                     openResume = null
                     pendingPreviousResume = null
                     ambiguous = false
+                    sawPauseAfterAmbiguity = false
                     state = ForegroundState(null, event.kind.name, event.timestamp)
                 }
 

@@ -314,4 +314,35 @@ class ForegroundEventReducerTest {
         assertEquals("app.b", result.packageName)
         assertEquals(10_000L, result.eventTimeMillis)
     }
+
+    @Test
+    fun ambiguousStateRecoversAfterPauseAndStableSingleResume() {
+        val ambiguous = ForegroundState(null, ForegroundEventReducer.AMBIGUOUS_MULTI_WINDOW, 100)
+        val result = ForegroundEventReducer.reduce(
+            ambiguous,
+            listOf(
+                ProbeEvent("app.a", ProbeEventKind.ACTIVITY_PAUSED, 200),
+                ProbeEvent("app.b", ProbeEventKind.ACTIVITY_RESUMED, 6_000)
+            )
+        )
+
+        assertEquals("app.b", result.packageName)
+        assertEquals("ACTIVITY_RESUMED", result.eventType)
+        assertEquals(6_000L, result.eventTimeMillis)
+    }
+
+    @Test
+    fun ambiguousStateIsNotClearedByResumeInsideWindow() {
+        val ambiguous = ForegroundState(null, ForegroundEventReducer.AMBIGUOUS_MULTI_WINDOW, 100)
+        val result = ForegroundEventReducer.reduce(
+            ambiguous,
+            listOf(
+                ProbeEvent("app.a", ProbeEventKind.ACTIVITY_PAUSED, 200),
+                ProbeEvent("app.b", ProbeEventKind.ACTIVITY_RESUMED, 300)
+            )
+        )
+
+        assertEquals(null, result.packageName)
+        assertEquals(ForegroundEventReducer.AMBIGUOUS_MULTI_WINDOW, result.eventType)
+    }
 }
