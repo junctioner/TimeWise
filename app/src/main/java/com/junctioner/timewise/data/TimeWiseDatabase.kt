@@ -35,13 +35,18 @@ abstract class TimeWiseDatabase : RoomDatabase() {
         const val DATABASE_NAME = "timewise.db"
 
         /**
-         * SQLite 部分唯一索引：全表至多一条活跃会话（session_end_ms IS NULL）。
-         * Room @Index 不支持 WHERE 子句，因此在创建与打开时显式保证。
-         * 注意：该索引不出现在导出的 1.json schema 中，后续迁移须保留此回调。
+         * SQLite 部分唯一表达式索引：全表至多一条活跃会话。
+         *
+         * 不能直接对可空的 session_end_ms 建唯一索引：SQLite 将多个 NULL 视为互不冲突，
+         * 因而原索引并不能限制活跃行数量。这里仅索引活跃行，并将表达式固定为 true，
+         * 第二条活跃行会与第一条产生相同索引键而触发唯一约束。
+         *
+         * Room @Index 不支持 WHERE 表达式，因此在创建与打开时显式保证。
+         * 此索引不出现在导出的 1.json schema 中，后续迁移须保留此回调。
          */
         private const val ACTIVE_SESSION_INDEX =
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_sessions_active " +
-                "ON usage_sessions(session_end_ms) WHERE session_end_ms IS NULL"
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_sessions_single_active " +
+                "ON usage_sessions((session_end_ms IS NULL)) WHERE session_end_ms IS NULL"
 
         private val SCHEMA_CALLBACK = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
@@ -49,6 +54,8 @@ abstract class TimeWiseDatabase : RoomDatabase() {
             }
 
             override fun onOpen(db: SupportSQLiteDatabase) {
+                // Remove the earlier ineffective NULL-key index if it exists.
+                db.execSQL("DROP INDEX IF EXISTS idx_usage_sessions_active")
                 db.execSQL(ACTIVE_SESSION_INDEX)
             }
         }
