@@ -59,8 +59,12 @@ class TimerCoordinator(
                     endElapsedMs = nowElapsed,
                     accumulatedSeconds = 0
                 )
+                // The device wall clock may have moved backwards while the
+                // process was stopped. Keep the audit interval non-negative even
+                // though its duration remains governed exclusively by monotonic time.
+                val safeEndWallMs = maxOf(active.sessionStartMs, clock.wallClockMs())
                 val closed = active.copy(
-                    sessionEndMs = clock.wallClockMs(),
+                    sessionEndMs = safeEndWallMs,
                     monotonicBasis = invalidBasis.encode(),
                     endReason = SessionEndReason.PROCESS_RESTART,
                     endStatus = SessionEndStatus.INVALID
