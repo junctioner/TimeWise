@@ -50,6 +50,7 @@ class MonitoringService : Service() {
         // UNDISPATCHED guarantees the coroutine enters its try/finally before
         // onCreate returns, so cancellation always reaches the asynchronous cleanup.
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var startupFailed = false
             try {
                 coordinator.restore()
                 while (isActive) {
@@ -66,7 +67,8 @@ class MonitoringService : Service() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (t: Throwable) {
-                Log.e(TAG, "monitor loop stopped", t)
+                startupFailed = true
+                Log.e(TAG, "monitor startup failed; stopping foreground service", t)
             } finally {
                 // Service callbacks run on the main thread. Do not block on a
                 // potentially slow UsageEvents query or Room transaction there.
@@ -81,6 +83,14 @@ class MonitoringService : Service() {
                         database.close()
                     } catch (_: Throwable) {
                         Unit
+                    }
+                }
+                // A fatal restore/startup error must not leave an idle foreground
+                // notification suggesting that monitoring is still active.
+                if (startupFailed) {
+                    withContext(NonCancellable + Dispatchers.Main.immediate) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
                     }
                 }
             }
