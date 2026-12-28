@@ -41,6 +41,9 @@ interface UsageSessionDao {
     @Query("SELECT * FROM usage_sessions WHERE session_end_ms IS NULL LIMIT 1")
     suspend fun getActive(): UsageSessionEntity?
 
+    @Query("SELECT * FROM usage_sessions ORDER BY session_start_ms DESC, session_id DESC")
+    suspend fun listAllForInspector(): List<UsageSessionEntity>
+
     @Query("SELECT * FROM usage_sessions WHERE cycle_id = :cycleId AND package_name = :packageName ORDER BY session_start_ms")
     suspend fun listForCycleAndPackage(cycleId: String, packageName: String): List<UsageSessionEntity>
 }
