@@ -109,7 +109,8 @@ class TimerCoordinatorRecoveryTest {
                     UsageSessionEntity(
                         packageName = "valid.package",
                         cycleId = cycleId,
-                        sessionStartMs = wallNow - 60_000L,
+                        // Simulate the clock being rolled back while the process was stopped.
+                        sessionStartMs = wallNow + 60_000L,
                         monotonicBasis = MonotonicBasis(
                             startElapsedMs = 10_000L,
                             accumulatedSeconds = 37L
@@ -121,7 +122,7 @@ class TimerCoordinatorRecoveryTest {
 
                 val restoredValid = database.usageSessionDao()
                     .listForCycleAndPackage(cycleId, "valid.package").single()
-                assertEquals(wallNow, restoredValid.sessionEndMs)
+                assertEquals(restoredValid.sessionStartMs, restoredValid.sessionEndMs)
                 assertEquals(SessionEndReason.PROCESS_RESTART, restoredValid.endReason)
                 assertEquals(SessionEndStatus.INVALID, restoredValid.endStatus)
                 val validBasis = MonotonicBasis.decode(restoredValid.monotonicBasis)
@@ -137,7 +138,7 @@ class TimerCoordinatorRecoveryTest {
                     UsageSessionEntity(
                         packageName = "broken.package",
                         cycleId = cycleId,
-                        sessionStartMs = wallNow - 30_000L,
+                        sessionStartMs = wallNow + 30_000L,
                         monotonicBasis = "{malformed"
                     )
                 )
@@ -145,14 +146,16 @@ class TimerCoordinatorRecoveryTest {
 
                 val restoredBroken = database.usageSessionDao()
                     .listForCycleAndPackage(cycleId, "broken.package").single()
-                assertEquals(wallNow, restoredBroken.sessionEndMs)
+                assertEquals(restoredBroken.sessionStartMs, restoredBroken.sessionEndMs)
                 assertEquals(SessionEndReason.PROCESS_RESTART, restoredBroken.endReason)
                 assertEquals(SessionEndStatus.INVALID, restoredBroken.endStatus)
                 assertEquals(0L, MonotonicBasis.decode(restoredBroken.monotonicBasis).elapsedSeconds)
                 assertNull(database.usageSessionDao().getActive())
 
-                // Recovery never resumes the old row implicitly. Only a fresh
-                // foreground confirmation is allowed to create a new active row.
+                // Move the test clock to the recovered audit boundary. Recovery
+                // never resumes the old row implicitly; only a fresh foreground
+                // confirmation may create a new active row.
+                wallNow = restoredBroken.sessionEndMs!!
                 coordinator.onForegroundState(
                     ForegroundState("broken.package", "ACTIVITY_RESUMED", wallNow)
                 )
