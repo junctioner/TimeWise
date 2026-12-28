@@ -81,6 +81,72 @@ class TimerCoordinatorRecoveryTest {
     }
 
     @Test
+    fun wallClockRollbackPersistsOnlyTheLastConfirmedSessionTimeAndReopensInCurrentCycle(): Unit {
+        runBlocking {
+            val database = TimeWiseDatabase.build(context)
+            try {
+                val zone = ZoneId.systemDefault()
+                val nextDay = LocalDate.now().plusDays(1)
+                val previousCycle = nextDay.minusDays(1).toString()
+                val currentCycle = nextDay.toString()
+                val startWall = nextDay.atTime(0, 1).atZone(zone).toInstant().toEpochMilli()
+                var wallNow = startWall
+                var elapsedNow = 10_000L
+                database.managedAppDao().upsert(
+                    ManagedAppEntity(
+                        packageName = "test.package",
+                        appLabel = "Test",
+                        addedAtMs = startWall,
+                        effectiveFromDate = previousCycle
+                    )
+                )
+                val clock = object : TimerClock {
+                    override fun elapsedRealtimeMs(): Long = elapsedNow
+                    override fun wallClockMs(): Long = wallNow
+                }
+                val coordinator = TimerCoordinator(database, clock)
+                coordinator.onForegroundState(
+                    ForegroundState("test.package", "ACTIVITY_RESUMED", wallNow)
+                )
+
+                elapsedNow += 30_000L
+                wallNow += 30_000L
+                coordinator.onForegroundState(
+                    ForegroundState("test.package", "ACTIVITY_RESUMED", wallNow)
+                )
+                val lastConfirmedWall = wallNow
+                val lastConfirmedElapsed = elapsedNow
+
+                // Roll back across the local cycle boundary. The next two seconds
+                // are not assigned to either cycle because their calendar mapping
+                // cannot be trusted after the wall-clock adjustment.
+                elapsedNow += 2_000L
+                wallNow = nextDay.atStartOfDay(zone).toInstant().toEpochMilli() - 60_000L
+                coordinator.onForegroundState(
+                    ForegroundState("test.package", "ACTIVITY_RESUMED", wallNow)
+                )
+
+                val previousSessions = database.usageSessionDao()
+                    .listForCycleAndPackage(currentCycle, "test.package")
+                val closed = previousSessions.single { it.sessionEndMs != null }
+                assertEquals(lastConfirmedWall, closed.sessionEndMs)
+                assertEquals(SessionEndStatus.VALID, closed.endStatus)
+                assertEquals(30L, MonotonicBasis.decode(closed.monotonicBasis).elapsedSeconds)
+                assertEquals(lastConfirmedElapsed, MonotonicBasis.decode(closed.monotonicBasis).endElapsedMs)
+
+                val active = database.usageSessionDao().getActive()
+                assertNotNull(active)
+                assertEquals(previousCycle, active?.cycleId)
+                assertEquals(wallNow, active?.sessionStartMs)
+                assertEquals(elapsedNow, MonotonicBasis.decode(active!!.monotonicBasis).startElapsedMs)
+                assertEquals(1, previousSessions.count { it.sessionEndMs == null })
+            } finally {
+                database.close()
+            }
+        }
+    }
+
+    @Test
     fun m2SessionCycleRolloverDoesNotApplyM3LimitRulesOrWriteLimitStatistics(): Unit {
         runBlocking {
             val database = TimeWiseDatabase.build(context)
