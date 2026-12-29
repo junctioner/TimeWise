@@ -50,6 +50,7 @@ class UsageStatsProbe(private val context: Context) {
     private var ignoreEventsBeforeMillis = 0L
     private var handledSelfResumeTimeMillis = 0L
     private var foregroundBeforeLock: String? = null
+    private var lastConfirmedForeground: String? = null
     private var lockBoundaryTimeMillis = 0L
     private var unlockConfirmationPending = false
     private var freshStart = true
@@ -173,6 +174,7 @@ class UsageStatsProbe(private val context: Context) {
             // by the self-resume tolerance, so end its inferred foreground now
             // rather than attributing TimeWise foreground time to it.
             foregroundBeforeLock = null
+            lastConfirmedForeground = null
             lockBoundaryTimeMillis = 0L
             unlockConfirmationPending = false
         } else {
@@ -180,8 +182,9 @@ class UsageStatsProbe(private val context: Context) {
                 ForegroundBoundaryPolicy.isScreenOffBoundary(state.eventType)
             if (screenOff) {
                 if (foregroundBeforeLock == null) {
-                    foregroundBeforeLock = foregroundPackage ?: state.packageName
-                    lockBoundaryTimeMillis = state.eventTimeMillis.takeIf { it > 0L } ?: now
+                    foregroundBeforeLock =
+                        foregroundPackage ?: state.packageName ?: lastConfirmedForeground
+                    lockBoundaryTimeMillis = now
                 }
                 unlockConfirmationPending = true
             } else if (unlockConfirmationPending &&
@@ -198,7 +201,9 @@ class UsageStatsProbe(private val context: Context) {
                     nowMillis = now
                 )
                 lockBoundaryTimeMillis = 0L
+                if (state.packageName != null) lastConfirmedForeground = state.packageName
             } else if (state.packageName != null) {
+                lastConfirmedForeground = state.packageName
                 foregroundBeforeLock = null
                 unlockConfirmationPending = false
             }
@@ -229,11 +234,10 @@ class UsageStatsProbe(private val context: Context) {
         if (screenUnavailable) {
             foregroundPackage = null
             latestType = if (!power.isInteractive) "SCREEN_NON_INTERACTIVE" else "KEYGUARD_SHOWN"
-            // Keep the event timestamp rather than advancing to 'now': advancing
-            // past unreported system events (KEYGUARD_HIDDEN / SCREEN_INTERACTIVE)
-            // would filter them out on the first unlocked sample and leave the
-            // pre-lock foreground unconfirmed.
-            latestTime = state.eventTimeMillis
+            // Advance the cursor to this sample so replayed screen-off events do
+            // not repeatedly clear the inferred state; unlock events are later
+            // than this sample and still pass the reducer's timestamp filter.
+            latestTime = now
             return ForegroundResult(
                 "屏幕关闭或锁屏", null, latestType, latestTime,
                 rawPackageName, rawType, rawTime, eventCount, orderedHistory
@@ -307,6 +311,7 @@ class UsageStatsProbe(private val context: Context) {
         ignoreEventsBeforeMillis = 0L
         handledSelfResumeTimeMillis = 0L
         foregroundBeforeLock = null
+        lastConfirmedForeground = null
         lockBoundaryTimeMillis = 0L
         unlockConfirmationPending = false
         freshStart = true
