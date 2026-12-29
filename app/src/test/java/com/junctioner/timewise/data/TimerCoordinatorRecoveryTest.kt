@@ -240,6 +240,73 @@ class TimerCoordinatorRecoveryTest {
     }
 
     @Test
+    fun samplingGapInvalidatesActiveSessionAtLastConfirmedSampleAndRequiresFreshForeground(): Unit {
+        runBlocking {
+            val database = TimeWiseDatabase.build(context)
+            try {
+                val now = LocalDate.now()
+                val cycleId = now.toString()
+                var wallNow = now.atTime(12, 0).atZone(ZoneId.systemDefault())
+                    .toInstant().toEpochMilli()
+                var elapsedNow = 10_000L
+                val clock = object : TimerClock {
+                    override fun elapsedRealtimeMs(): Long = elapsedNow
+                    override fun wallClockMs(): Long = wallNow
+                }
+                database.managedAppDao().upsert(
+                    ManagedAppEntity(
+                        packageName = "test.package",
+                        appLabel = "Test",
+                        addedAtMs = wallNow,
+                        effectiveFromDate = cycleId
+                    )
+                )
+                val coordinator = TimerCoordinator(database, clock)
+                coordinator.onForegroundState(
+                    ForegroundState("test.package", "ACTIVITY_RESUMED", wallNow)
+                )
+                elapsedNow += 4_000L
+                wallNow += 4_000L
+                coordinator.onForegroundState(
+                    ForegroundState("test.package", "ACTIVITY_RESUMED", wallNow)
+                )
+                val lastConfirmedWall = wallNow
+                val lastConfirmedElapsed = elapsedNow
+
+                // Vendor freezer suspends all samples for a minute without restarting the process.
+                elapsedNow += 60_000L
+                wallNow += 60_000L
+                coordinator.onSamplingGap(
+                    reason = SessionEndReason.MONITOR_UNAVAILABLE,
+                    lastConfirmedWallMs = lastConfirmedWall,
+                    lastConfirmedElapsedMs = lastConfirmedElapsed
+                )
+
+                val invalid = database.usageSessionDao()
+                    .listForCycleAndPackage(cycleId, "test.package").single()
+                assertEquals(lastConfirmedWall, invalid.sessionEndMs)
+                assertEquals(SessionEndReason.MONITOR_UNAVAILABLE, invalid.endReason)
+                assertEquals(SessionEndStatus.INVALID, invalid.endStatus)
+                assertEquals(4L, MonotonicBasis.decode(invalid.monotonicBasis).elapsedSeconds)
+                assertNull(database.usageSessionDao().getActive())
+
+                // Stale replayed events must not reopen the old session; only a
+                // fresh foreground confirmation may start a new one.
+                coordinator.onForegroundState(
+                    ForegroundState("test.package", "ACTIVITY_RESUMED", wallNow)
+                )
+                val fresh = database.usageSessionDao().getActive()
+                assertNotNull(fresh)
+                assertEquals(wallNow, fresh?.sessionStartMs)
+                assertEquals(lastConfirmedElapsed + 60_000L,
+                    MonotonicBasis.decode(fresh!!.monotonicBasis).startElapsedMs)
+            } finally {
+                database.close()
+            }
+        }
+    }
+
+    @Test
     fun m2SessionCycleRolloverDoesNotApplyM3LimitRulesOrWriteLimitStatistics(): Unit {
         runBlocking {
             val database = TimeWiseDatabase.build(context)

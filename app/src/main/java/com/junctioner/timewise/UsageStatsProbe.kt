@@ -34,6 +34,10 @@ data class ForegroundResult(
 internal object UsageEventClockPolicy {
     fun shouldResetCursor(lastQueryTimeMillis: Long, nowMillis: Long): Boolean =
         lastQueryTimeMillis > 0L && nowMillis < lastQueryTimeMillis
+
+    /** Events published before a monitoring gap must never re-activate a stale foreground state. */
+    fun shouldIgnoreStaleEvent(eventTimeMillis: Long, ignoreBeforeMillis: Long): Boolean =
+        ignoreBeforeMillis > 0L && eventTimeMillis < ignoreBeforeMillis
 }
 
 /** Diagnostic-only UsageEvents inference. No other-app UI or content is accessed. */
@@ -42,6 +46,7 @@ class UsageStatsProbe(private val context: Context) {
     private var foregroundPackage: String? = null
     private var latestType = "NO_FOREGROUND_EVENT"
     private var latestTime = 0L
+    private var ignoreEventsBeforeMillis = 0L
     private val foregroundHistory = linkedMapOf<String, ForegroundRecord>()
 
     @Synchronized
@@ -89,6 +94,12 @@ class UsageStatsProbe(private val context: Context) {
         if (events != null) {
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
+                if (UsageEventClockPolicy.shouldIgnoreStaleEvent(
+                        event.timeStamp, ignoreEventsBeforeMillis
+                    )
+                ) {
+                    continue
+                }
                 val type = event.eventType
                 val packageName = event.packageName
                 eventCount++
@@ -209,11 +220,20 @@ class UsageStatsProbe(private val context: Context) {
         }
     }
 
+    /** Discard stale inference and replayed events from before a monitoring gap. */
+    @Synchronized
+    fun resetAfterGap(nowMillis: Long) {
+        reset()
+        lastQueryTime = nowMillis
+        ignoreEventsBeforeMillis = nowMillis - EVENT_PUBLISH_TOLERANCE_MILLIS
+    }
+
     private fun reset() {
         lastQueryTime = 0L
         foregroundPackage = null
         latestType = "NO_FOREGROUND_EVENT"
         latestTime = 0L
+        ignoreEventsBeforeMillis = 0L
         foregroundHistory.clear()
     }
 
@@ -221,5 +241,7 @@ class UsageStatsProbe(private val context: Context) {
         const val INITIAL_LOOKBACK_MILLIS = 24L * 60L * 60L * 1000L
         const val QUERY_OVERLAP_MILLIS = 2L * 60L * 1000L
         const val MAX_HISTORY_RECORDS = 100
+        /** UsageEvents publication may lag a couple of seconds behind wall clock. */
+        const val EVENT_PUBLISH_TOLERANCE_MILLIS = 2_000L
     }
 }

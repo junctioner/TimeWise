@@ -100,6 +100,15 @@ class ForegroundStatePolicyTest {
     }
 
     @Test
+    fun staleEventsBeforeGapRecoveryAreIgnoredWhileRecentEventsPass() {
+        val ignoreBefore = 1_000_000L
+        assertEquals(true, UsageEventClockPolicy.shouldIgnoreStaleEvent(999_999L, ignoreBefore))
+        assertEquals(false, UsageEventClockPolicy.shouldIgnoreStaleEvent(1_000_000L, ignoreBefore))
+        assertEquals(false, UsageEventClockPolicy.shouldIgnoreStaleEvent(1_000_001L, ignoreBefore))
+        assertEquals(false, UsageEventClockPolicy.shouldIgnoreStaleEvent(999_999L, 0L))
+    }
+
+    @Test
     fun longLivedForegroundRemainsOneSessionAndCountsOnlyFromFirstConfirmation() {
         val startWall = 1_000_000L
         val clock = object : com.junctioner.timewise.timer.TimerClock {

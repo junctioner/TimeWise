@@ -340,4 +340,38 @@ class ForegroundTimerEngineTest {
         assertEquals(null, engine.cycleId)
         assertEquals(1, engine.process(state("com.example.managed")).size)
     }
+
+    @Test
+    fun interruptWithConfirmedSampleTimeDoesNotBackfillMonitoringGap() {
+        val startWall = dayStartMillis("2026-12-28") + 10_000L
+        val clock = FixedClock(elapsedMs = 10_000L, wallMs = startWall)
+        val engine = engine(clock)
+        engine.process(state("com.example.managed", timeMillis = startWall))
+        clock.elapsedMs += 4_000L
+        clock.wallMs += 4_000L
+        engine.process(state("com.example.managed", timeMillis = clock.wallMs))
+        val lastConfirmedWall = clock.wallMs
+        val lastConfirmedElapsed = clock.elapsedMs
+
+        // Simulate a 60s vendor freeze: no samples run until the clock jumps ahead.
+        clock.elapsedMs += 60_000L
+        clock.wallMs += 60_000L
+        val decisions = engine.interrupt(
+            reason = SessionEndReason.MONITOR_UNAVAILABLE,
+            confirmedWallMs = lastConfirmedWall,
+            confirmedElapsedMs = lastConfirmedElapsed
+        )
+        val close = (decisions.single() as TimerDecision.CloseSession).close
+        assertEquals(SessionEndStatus.INVALID, close.status)
+        assertEquals(lastConfirmedWall, close.endWallMs)
+        assertEquals(lastConfirmedElapsed, close.endElapsedMs)
+        assertEquals(4L, close.elapsedSeconds)
+        assertEquals(emptyList<TimerDecision>(), engine.interrupt(SessionEndReason.MONITOR_UNAVAILABLE))
+
+        engine.reset()
+        val reopened = engine.process(state("com.example.managed", timeMillis = clock.wallMs))
+        val open = (reopened.single() as TimerDecision.OpenSession).segment
+        assertEquals(clock.elapsedMs, open.startElapsedMs)
+        assertEquals(clock.wallMs, open.startWallMs)
+    }
 }

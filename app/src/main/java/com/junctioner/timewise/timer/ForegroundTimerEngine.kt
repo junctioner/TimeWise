@@ -179,11 +179,16 @@ class ForegroundTimerEngine(
 
     /**
      * 监控中断时关闭当前会话为 INVALID，不计入不可确认区间（PRD 2.2 / 6.3）。
+     *
+     * 正常中断（权限撤销、服务停止）以当前时刻结算；进程冻结等采样停滞场景必须
+     * 传入最后一次已确认采样时刻，避免把停滞区间写进周期与单调时长基准。
      */
     fun interrupt(
         reason: SessionEndReason,
         resetHour: Int = 0,
-        resetMinute: Int = 0
+        resetMinute: Int = 0,
+        confirmedWallMs: Long? = null,
+        confirmedElapsedMs: Long? = null
     ): List<TimerDecision> {
         val segment = active ?: return emptyList()
         active = null
@@ -191,8 +196,8 @@ class ForegroundTimerEngine(
             TimerDecision.CloseSession(
                 closeSegment(
                     segment = segment,
-                    endWallMs = clock.wallClockMs(),
-                    endElapsedMs = clock.elapsedRealtimeMs(),
+                    endWallMs = confirmedWallMs ?: clock.wallClockMs(),
+                    endElapsedMs = confirmedElapsedMs ?: clock.elapsedRealtimeMs(),
                     reason = reason,
                     status = SessionEndStatus.INVALID,
                     resetHour = resetHour,

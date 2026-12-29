@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import com.junctioner.timewise.data.SessionEndReason
 import com.junctioner.timewise.data.TimeWiseDatabase
@@ -38,6 +39,8 @@ class MonitoringService : Service() {
     private val coordinator by lazy { TimerCoordinator(database) }
     private val probe by lazy { UsageStatsProbe(this) }
     private var permissionLost = false
+    private var lastSuccessfulSampleElapsedMs: Long? = null
+    private var lastSuccessfulSampleWallMs: Long? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -111,6 +114,28 @@ class MonitoringService : Service() {
     private suspend fun sampleOnce() {
         val result = probe.readForeground()
         val now = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val lastElapsed = lastSuccessfulSampleElapsedMs
+        // A vendor freezer can suspend this process without restarting it, so
+        // restore() never runs. Invalidate the active session at the last
+        // confirmed sample and drop replayed events before requiring a fresh
+        // foreground confirmation (PRD 6.3).
+        if (lastElapsed != null && nowElapsed - lastElapsed > SAMPLING_STALL_THRESHOLD_MILLIS) {
+            val confirmedWall = lastSuccessfulSampleWallMs ?: (now - (nowElapsed - lastElapsed))
+            coordinator.onSamplingGap(
+                reason = SessionEndReason.MONITOR_UNAVAILABLE,
+                lastConfirmedWallMs = confirmedWall,
+                lastConfirmedElapsedMs = lastElapsed
+            )
+            probe.resetAfterGap(now)
+            lastSuccessfulSampleElapsedMs = null
+            lastSuccessfulSampleWallMs = null
+            MonitorHealthStore.markSampleFailure(
+                this, IllegalStateException("sampling stalled for ${nowElapsed - lastElapsed}ms")
+            )
+            Log.w(TAG, "sampling gap ${nowElapsed - lastElapsed}ms: invalidated active session, dropped stale events")
+            return
+        }
         if (result.status == "未授权使用情况访问") {
             MonitorHealthStore.markUnavailable(this, result.status)
             if (!permissionLost) {
@@ -133,6 +158,8 @@ class MonitoringService : Service() {
             permissionWasLost = wasLost
         )
         coordinator.onForegroundState(state)
+        lastSuccessfulSampleElapsedMs = SystemClock.elapsedRealtime()
+        lastSuccessfulSampleWallMs = System.currentTimeMillis()
         MonitorHealthStore.markSampleSuccess(this, result.packageName, result.eventType)
     }
 
@@ -171,5 +198,7 @@ class MonitoringService : Service() {
         const val CHANNEL_ID = "timewise_monitor"
         const val NOTIFICATION_ID = 1001
         const val SAMPLE_INTERVAL_MILLIS = 2_000L
+        /** Four missed sample cycles; safely above transient scheduler jitter. */
+        const val SAMPLING_STALL_THRESHOLD_MILLIS = 8_000L
     }
 }
