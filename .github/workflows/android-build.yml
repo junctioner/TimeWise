@@ -5,9 +5,11 @@ on:
     branches:
       - main
       - fix/m1-history-on-main-20261228
+      - 'feature/m2-*'
   pull_request:
     branches:
       - main
+      - 'feature/m2-*'
 
 permissions:
   contents: read
