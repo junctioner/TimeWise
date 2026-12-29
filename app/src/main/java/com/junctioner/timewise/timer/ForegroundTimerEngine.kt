@@ -1,5 +1,6 @@
 package com.junctioner.timewise.timer
 
+import com.junctioner.timewise.ForegroundBoundaryPolicy
 import com.junctioner.timewise.ForegroundEventReducer
 import com.junctioner.timewise.ForegroundState
 import com.junctioner.timewise.SystemUiPackagePolicy
@@ -287,6 +288,7 @@ class ForegroundTimerEngine(
         "KEYGUARD_HIDDEN" -> SessionEndReason.LOCKED
         "ACTIVITY_PAUSED",
         "MOVE_TO_BACKGROUND" -> SessionEndReason.BACKGROUND
+        ForegroundBoundaryPolicy.SELF_FOREGROUND_EVENT -> SessionEndReason.APP_SWITCH
         ForegroundEventReducer.AMBIGUOUS_MULTI_WINDOW,
         "NO_FOREGROUND_EVENT" -> SessionEndReason.UNKNOWN
         else -> if (systemUiPolicy.isSystemUi(state.packageName)) {

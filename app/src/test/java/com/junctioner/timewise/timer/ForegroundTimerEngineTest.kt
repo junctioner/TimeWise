@@ -374,4 +374,50 @@ class ForegroundTimerEngineTest {
         assertEquals(clock.elapsedMs, open.startElapsedMs)
         assertEquals(clock.wallMs, open.startWallMs)
     }
+
+    @Test
+    fun selfForegroundBoundaryClosesActiveSessionWithoutCountingTimewiseForeground() {
+        val clock = FixedClock()
+        val engine = engine(clock)
+        engine.process(state("com.example.managed"))
+
+        clock.elapsedMs = 10_000L
+        clock.wallMs += 10_000L
+        val decisions = engine.process(
+            state(null, com.junctioner.timewise.ForegroundBoundaryPolicy.SELF_FOREGROUND_EVENT, clock.wallMs)
+        )
+        val close = (decisions.single() as TimerDecision.CloseSession).close
+        assertEquals(10L, close.elapsedSeconds)
+        assertEquals(SessionEndReason.APP_SWITCH, close.reason)
+        assertEquals(SessionEndStatus.VALID, close.status)
+
+        // TimeWise stays in foreground for 80s; no time is attributed to the previous app.
+        clock.elapsedMs += 80_000L
+        clock.wallMs += 80_000L
+        assertTrue(engine.process(state(null, "NO_FOREGROUND_EVENT", clock.wallMs)).isEmpty())
+    }
+
+    @Test
+    fun unlockConfirmationStartsFreshSessionAtUnlockSampleWithoutBackfillingLock() {
+        val clock = FixedClock()
+        val engine = engine(clock)
+        engine.process(state("com.example.managed"))
+
+        clock.elapsedMs = 10_000L
+        clock.wallMs += 10_000L
+        val lockClose = (engine.process(state(null, "SCREEN_NON_INTERACTIVE", clock.wallMs))
+            .single() as TimerDecision.CloseSession).close
+        assertEquals(10L, lockClose.elapsedSeconds)
+        assertEquals(SessionEndReason.SCREEN_OFF, lockClose.reason)
+
+        // 24s locked, then unlock confirmation re-establishes the same app.
+        clock.elapsedMs += 24_000L
+        clock.wallMs += 24_000L
+        val reopened = engine.process(
+            state("com.example.managed", com.junctioner.timewise.ForegroundBoundaryPolicy.UNLOCK_CONFIRMED_EVENT, clock.wallMs)
+        )
+        val open = (reopened.single() as TimerDecision.OpenSession).segment
+        assertEquals(clock.elapsedMs, open.startElapsedMs)
+        assertEquals(clock.wallMs, open.startWallMs)
+    }
 }

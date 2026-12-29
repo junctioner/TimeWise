@@ -47,6 +47,10 @@ class UsageStatsProbe(private val context: Context) {
     private var latestType = "NO_FOREGROUND_EVENT"
     private var latestTime = 0L
     private var ignoreEventsBeforeMillis = 0L
+    private var handledSelfResumeTimeMillis = 0L
+    private var foregroundBeforeLock: String? = null
+    private var lockBoundaryTimeMillis = 0L
+    private var unlockConfirmationPending = false
     private val foregroundHistory = linkedMapOf<String, ForegroundRecord>()
 
     @Synchronized
@@ -153,9 +157,52 @@ class UsageStatsProbe(private val context: Context) {
             context.packageName,
             selfResumeTimeMillis
         )
-        foregroundPackage = reduced.packageName
-        latestType = reduced.eventType
-        latestTime = reduced.eventTimeMillis
+        val selfResume = ForegroundBoundaryPolicy.applySelfResume(
+            state = reduced,
+            selfResumeTimeMillis = selfResumeTimeMillis,
+            handledSelfResumeTimeMillis = handledSelfResumeTimeMillis,
+            nowMillis = now
+        )
+        handledSelfResumeTimeMillis = selfResume.handledSelfResumeTimeMillis
+        var state = selfResume.state
+        if (selfResume.triggered) {
+            // The user opened TimeWise: the previous app's PAUSED was suppressed
+            // by the self-resume tolerance, so end its inferred foreground now
+            // rather than attributing TimeWise foreground time to it.
+            foregroundBeforeLock = null
+            lockBoundaryTimeMillis = 0L
+            unlockConfirmationPending = false
+        } else {
+            val screenOff = screenUnavailable ||
+                ForegroundBoundaryPolicy.isScreenOffBoundary(state.eventType)
+            if (screenOff) {
+                if (foregroundBeforeLock == null) {
+                    foregroundBeforeLock = foregroundPackage ?: state.packageName
+                    lockBoundaryTimeMillis = state.eventTimeMillis.takeIf { it > 0L } ?: now
+                }
+                unlockConfirmationPending = true
+            } else if (unlockConfirmationPending &&
+                ForegroundBoundaryPolicy.isUnlockBoundary(state.eventType)
+            ) {
+                unlockConfirmationPending = false
+                val candidate = foregroundBeforeLock
+                foregroundBeforeLock = null
+                state = ForegroundBoundaryPolicy.resolveUnlockConfirmation(
+                    state = state,
+                    events = probeEvents,
+                    candidatePackage = candidate,
+                    lockBoundaryTimeMillis = lockBoundaryTimeMillis,
+                    nowMillis = now
+                )
+                lockBoundaryTimeMillis = 0L
+            } else if (state.packageName != null) {
+                foregroundBeforeLock = null
+                unlockConfirmationPending = false
+            }
+        }
+        foregroundPackage = state.packageName
+        latestType = state.eventType
+        latestTime = state.eventTimeMillis
         lastQueryTime = now
 
         // Query even while locked/screen-off so the event cursor does not jump
@@ -234,6 +281,10 @@ class UsageStatsProbe(private val context: Context) {
         latestType = "NO_FOREGROUND_EVENT"
         latestTime = 0L
         ignoreEventsBeforeMillis = 0L
+        handledSelfResumeTimeMillis = 0L
+        foregroundBeforeLock = null
+        lockBoundaryTimeMillis = 0L
+        unlockConfirmationPending = false
         foregroundHistory.clear()
     }
 
