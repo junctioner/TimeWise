@@ -55,7 +55,7 @@ class MainActivity : ComponentActivity() {
 private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit) {
     val apps = remember(refreshKey) { loadLaunchableApps(context) }
     val appLabels = remember(apps) { apps.associate { it.packageName to it.label } }
-    val permissionGranted = remember(refreshKey) { hasUsageAccess(context) }
+    var permissionGranted by remember { mutableStateOf(hasUsageAccess(context)) }
     val probe = remember(context) { UsageStatsProbe(context) }
     val database = remember(context) { TimeWiseDatabase.build(context) }
     val scope = rememberCoroutineScope()
@@ -85,6 +85,15 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
         )
     }
     var selectedPage by remember { mutableStateOf(0) }
+
+    // 使用情况访问权限可在系统设置中随时撤销或恢复，定期同步避免界面显示过期状态。
+    LaunchedEffect(Unit) {
+        while (true) {
+            val granted = hasUsageAccess(context)
+            if (granted != permissionGranted) permissionGranted = granted
+            delay(2_000L)
+        }
+    }
 
     LaunchedEffect(permissionGranted) {
         if (permissionGranted) {
