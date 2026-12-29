@@ -35,7 +35,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        startForegroundService(Intent(this, MonitoringService::class.java))
+        if (MonitorEnabledStore.isEnabled(this)) {
+            startForegroundService(Intent(this, MonitoringService::class.java))
+        }
         setContent {
             MaterialTheme {
                 Surface(Modifier.fillMaxSize()) {

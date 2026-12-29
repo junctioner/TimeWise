@@ -111,6 +111,148 @@ class ForegroundBoundaryPolicyTest {
     }
 
     @Test
+    fun restartConfirmationRestoresUnpausedAppFromCurrentSampleOnly() {
+        val unknown = ForegroundState(null, "NO_FOREGROUND_EVENT", 0L)
+        val events = listOf(
+            ProbeEvent("app.a", ProbeEventKind.ACTIVITY_RESUMED, 100L),
+            ProbeEvent(null, ProbeEventKind.SCREEN_NON_INTERACTIVE, 150L),
+            ProbeEvent(null, ProbeEventKind.KEYGUARD_SHOWN, 160L),
+            ProbeEvent(null, ProbeEventKind.KEYGUARD_HIDDEN, 200L)
+        )
+        val result = ForegroundBoundaryPolicy.resolveRestartConfirmation(
+            state = unknown,
+            events = events,
+            ownPackageName = "com.junctioner.timewise",
+            systemUiPackages = SystemUiPackagePolicy.DEFAULT_SYSTEM_UI_PACKAGES,
+            windowStartTimeMillis = 0L,
+            nowMillis = 320L
+        )
+        assertEquals(unknown, result)
+    }
+
+    @Test
+    fun restartConfirmationRejectsPausedAppOrDifferentAppResume() {
+        val unknown = ForegroundState(null, "NO_FOREGROUND_EVENT", 0L)
+        val paused = listOf(
+            ProbeEvent("app.a", ProbeEventKind.ACTIVITY_RESUMED, 100L),
+            ProbeEvent("app.a", ProbeEventKind.ACTIVITY_PAUSED, 180L)
+        )
+        assertEquals(
+            unknown,
+            ForegroundBoundaryPolicy.resolveRestartConfirmation(
+                state = unknown,
+                events = paused,
+                ownPackageName = "com.junctioner.timewise",
+                systemUiPackages = SystemUiPackagePolicy.DEFAULT_SYSTEM_UI_PACKAGES,
+                windowStartTimeMillis = 0L,
+                nowMillis = 320L
+            )
+        )
+        val otherApp = listOf(
+            ProbeEvent("app.a", ProbeEventKind.ACTIVITY_RESUMED, 100L),
+            ProbeEvent("app.b", ProbeEventKind.ACTIVITY_RESUMED, 180L)
+        )
+        assertEquals(
+            ForegroundState("app.b", ForegroundBoundaryPolicy.RESTART_CONFIRMED_EVENT, 320L),
+            ForegroundBoundaryPolicy.resolveRestartConfirmation(
+                state = unknown,
+                events = otherApp,
+                ownPackageName = "com.junctioner.timewise",
+                systemUiPackages = SystemUiPackagePolicy.DEFAULT_SYSTEM_UI_PACKAGES,
+                windowStartTimeMillis = 0L,
+                nowMillis = 320L
+            )
+        )
+    }
+
+    @Test
+    fun restartConfirmationClearsCandidateOnOwnOrSystemUiResume() {
+        val unknown = ForegroundState(null, "NO_FOREGROUND_EVENT", 0L)
+        // A self RESUMED means the user opened TimeWise, so the previous
+        // third-party app is no longer foreground (consistent with applySelfResume).
+        val events = listOf(
+            ProbeEvent("app.a", ProbeEventKind.ACTIVITY_RESUMED, 100L),
+            ProbeEvent("com.junctioner.timewise", ProbeEventKind.ACTIVITY_RESUMED, 180L)
+        )
+        assertEquals(
+            unknown,
+            ForegroundBoundaryPolicy.resolveRestartConfirmation(
+                state = unknown,
+                events = events,
+                ownPackageName = "com.junctioner.timewise",
+                systemUiPackages = SystemUiPackagePolicy.DEFAULT_SYSTEM_UI_PACKAGES,
+                windowStartTimeMillis = 0L,
+                nowMillis = 320L
+            )
+        )
+        val systemUiOnly = listOf(
+            ProbeEvent("app.a", ProbeEventKind.ACTIVITY_RESUMED, 100L),
+            ProbeEvent("com.huawei.android.launcher", ProbeEventKind.ACTIVITY_RESUMED, 180L)
+        )
+        assertEquals(
+            unknown,
+            ForegroundBoundaryPolicy.resolveRestartConfirmation(
+                state = unknown,
+                events = systemUiOnly,
+                ownPackageName = "com.junctioner.timewise",
+                systemUiPackages = SystemUiPackagePolicy.DEFAULT_SYSTEM_UI_PACKAGES,
+                windowStartTimeMillis = 0L,
+                nowMillis = 320L
+            )
+        )
+    }
+
+    @Test
+    fun restartConfirmationIgnoresPreBootResumeOutsideEvidenceWindow() {
+        val unknown = ForegroundState(null, "NO_FOREGROUND_EVENT", 0L)
+        // Shutdown emits no ACTIVITY_PAUSED, so a pre-boot RESUMED looks active
+        // in the 24h lookback but must be excluded from the post-start window.
+        val preBoot = listOf(
+            ProbeEvent("app.a", ProbeEventKind.ACTIVITY_RESUMED, 100L),
+            ProbeEvent(null, ProbeEventKind.SCREEN_INTERACTIVE, 260L)
+        )
+        assertEquals(
+            unknown,
+            ForegroundBoundaryPolicy.resolveRestartConfirmation(
+                state = unknown,
+                events = preBoot,
+                ownPackageName = "com.junctioner.timewise",
+                systemUiPackages = SystemUiPackagePolicy.DEFAULT_SYSTEM_UI_PACKAGES,
+                windowStartTimeMillis = 250L,
+                nowMillis = 320L
+            )
+        )
+        val postBoot = preBoot + ProbeEvent("app.b", ProbeEventKind.ACTIVITY_RESUMED, 280L)
+        assertEquals(
+            ForegroundState("app.b", ForegroundBoundaryPolicy.RESTART_CONFIRMED_EVENT, 320L),
+            ForegroundBoundaryPolicy.resolveRestartConfirmation(
+                state = unknown,
+                events = postBoot,
+                ownPackageName = "com.junctioner.timewise",
+                systemUiPackages = SystemUiPackagePolicy.DEFAULT_SYSTEM_UI_PACKAGES,
+                windowStartTimeMillis = 250L,
+                nowMillis = 320L
+            )
+        )
+    }
+
+    @Test
+    fun restartConfirmationDoesNotOverrideKnownForeground() {
+        val known = ForegroundState("app.b", "ACTIVITY_RESUMED", 100L)
+        assertEquals(
+            known,
+            ForegroundBoundaryPolicy.resolveRestartConfirmation(
+                state = known,
+                events = listOf(ProbeEvent("app.a", ProbeEventKind.ACTIVITY_RESUMED, 90L)),
+                ownPackageName = "com.junctioner.timewise",
+                systemUiPackages = SystemUiPackagePolicy.DEFAULT_SYSTEM_UI_PACKAGES,
+                windowStartTimeMillis = 0L,
+                nowMillis = 320L
+            )
+        )
+    }
+
+    @Test
     fun boundaryClassificationMatchesScreenEvents() {
         assertTrue(ForegroundBoundaryPolicy.isScreenOffBoundary("SCREEN_NON_INTERACTIVE"))
         assertTrue(ForegroundBoundaryPolicy.isScreenOffBoundary("KEYGUARD_SHOWN"))

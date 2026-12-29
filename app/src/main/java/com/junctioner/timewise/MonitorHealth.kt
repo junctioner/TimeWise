@@ -27,6 +27,22 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** 用户主动开关监控（PRD 2、8.13）；默认开启，关闭时不启动服务也不补算。 */
+object MonitorEnabledStore {
+    private const val PREFS = "monitor_enabled"
+    private const val KEY_ENABLED = "enabled"
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun isEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ENABLED, true)
+
+    fun setEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
+    }
+}
+
 data class MonitorHealthSnapshot(
     val serviceStarted: Boolean,
     val lastSampleAt: Long,
@@ -97,22 +113,24 @@ object MonitorHealthStore {
 @Composable
 fun MonitorHealthPanel(context: Context, refreshKey: Int) {
     var snapshot by remember { mutableStateOf(MonitorHealthStore.snapshot(context)) }
+    var enabled by remember { mutableStateOf(MonitorEnabledStore.isEnabled(context)) }
     var now by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
     val formatter = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()) }
 
     LaunchedEffect(refreshKey) {
         while (true) {
             snapshot = MonitorHealthStore.snapshot(context)
+            enabled = MonitorEnabledStore.isEnabled(context)
             now = SystemClock.elapsedRealtime()
             delay(2_000L)
         }
     }
 
-    val healthy = snapshot.isHealthy(now)
+    val healthy = enabled && snapshot.isHealthy(now)
     Card(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (healthy) MaterialTheme.colorScheme.secondaryContainer
+            containerColor = if (healthy || !enabled) MaterialTheme.colorScheme.secondaryContainer
             else MaterialTheme.colorScheme.errorContainer
         )
     ) {
@@ -121,7 +139,11 @@ fun MonitorHealthPanel(context: Context, refreshKey: Int) {
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
-                if (healthy) "监控服务正常" else "监控不可用或状态未确认",
+                when {
+                    !enabled -> "监控已关闭（用户主动关闭）"
+                    healthy -> "监控服务正常"
+                    else -> "监控不可用或状态未确认"
+                },
                 style = MaterialTheme.typography.titleSmall
             )
             Text(
@@ -134,7 +156,12 @@ fun MonitorHealthPanel(context: Context, refreshKey: Int) {
                 "最近识别：${snapshot.lastPackage ?: "暂无"} · ${snapshot.lastEventType ?: "—"}",
                 style = MaterialTheme.typography.bodySmall
             )
-            if (!healthy) {
+            if (!enabled) {
+                Text(
+                    "关闭期间不监控、不限制，也不补算任何使用时长；重新开启后从重新确认前台状态的时刻继续计时。",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            } else if (!healthy) {
                 Text(
                     snapshot.lastError?.let { "最近错误：$it" }
                         ?: "超过 15 秒未收到成功采样。厂商后台策略可能已冻结监控进程；冻结期间不补算使用时长。",
@@ -142,6 +169,18 @@ fun MonitorHealthPanel(context: Context, refreshKey: Int) {
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    if (enabled) {
+                        MonitorEnabledStore.setEnabled(context, false)
+                        context.stopService(Intent(context, MonitoringService::class.java))
+                    } else {
+                        MonitorEnabledStore.setEnabled(context, true)
+                        context.startForegroundService(Intent(context, MonitoringService::class.java))
+                    }
+                    enabled = !enabled
+                }) {
+                    Text(if (enabled) "停止监控" else "恢复监控")
+                }
                 OutlinedButton(onClick = {
                     val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

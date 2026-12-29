@@ -288,7 +288,8 @@ class ForegroundTimerEngine(
         "KEYGUARD_HIDDEN" -> SessionEndReason.LOCKED
         "ACTIVITY_PAUSED",
         "MOVE_TO_BACKGROUND" -> SessionEndReason.BACKGROUND
-        ForegroundBoundaryPolicy.SELF_FOREGROUND_EVENT -> SessionEndReason.APP_SWITCH
+        ForegroundBoundaryPolicy.SELF_FOREGROUND_EVENT,
+        ForegroundBoundaryPolicy.RESTART_CONFIRMED_EVENT -> SessionEndReason.APP_SWITCH
         ForegroundEventReducer.AMBIGUOUS_MULTI_WINDOW,
         "NO_FOREGROUND_EVENT" -> SessionEndReason.UNKNOWN
         else -> if (systemUiPolicy.isSystemUi(state.packageName)) {

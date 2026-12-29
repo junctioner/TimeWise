@@ -44,6 +44,10 @@ class MonitoringService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        if (!MonitorEnabledStore.isEnabled(this)) {
+            stopSelf()
+            return
+        }
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
         MonitorHealthStore.markServiceStarted(this)
@@ -99,7 +103,13 @@ class MonitoringService : Service() {
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!MonitorEnabledStore.isEnabled(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return START_STICKY
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 

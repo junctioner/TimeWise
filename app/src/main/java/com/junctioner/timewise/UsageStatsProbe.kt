@@ -7,6 +7,7 @@ import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 
 data class ForegroundRecord(
     val packageName: String,
@@ -51,6 +52,7 @@ class UsageStatsProbe(private val context: Context) {
     private var foregroundBeforeLock: String? = null
     private var lockBoundaryTimeMillis = 0L
     private var unlockConfirmationPending = false
+    private var freshStart = true
     private val foregroundHistory = linkedMapOf<String, ForegroundRecord>()
 
     @Synchronized
@@ -200,6 +202,21 @@ class UsageStatsProbe(private val context: Context) {
                 unlockConfirmationPending = false
             }
         }
+        if (freshStart && state.packageName == null && !selfResume.triggered) {
+            // elapsedRealtime starts at boot (and resets with the process), so a
+            // bounded window from boot/process start excludes the pre-restart
+            // ACTIVITY_RESUMED that shutdown never emits a PAUSED for.
+            val evidenceWindowMillis =
+                SystemClock.elapsedRealtime().coerceAtMost(RESTART_EVIDENCE_WINDOW_MILLIS)
+            state = ForegroundBoundaryPolicy.resolveRestartConfirmation(
+                state = state,
+                events = probeEvents,
+                ownPackageName = context.packageName,
+                systemUiPackages = SystemUiPackagePolicy.DEFAULT_SYSTEM_UI_PACKAGES,
+                windowStartTimeMillis = now - evidenceWindowMillis,
+                nowMillis = now
+            )
+        }
         foregroundPackage = state.packageName
         latestType = state.eventType
         latestTime = state.eventTimeMillis
@@ -210,13 +227,18 @@ class UsageStatsProbe(private val context: Context) {
         if (screenUnavailable) {
             foregroundPackage = null
             latestType = if (!power.isInteractive) "SCREEN_NON_INTERACTIVE" else "KEYGUARD_SHOWN"
-            latestTime = now
+            // Keep the event timestamp rather than advancing to 'now': advancing
+            // past unreported system events (KEYGUARD_HIDDEN / SCREEN_INTERACTIVE)
+            // would filter them out on the first unlocked sample and leave the
+            // pre-lock foreground unconfirmed.
+            latestTime = state.eventTimeMillis
             return ForegroundResult(
                 "屏幕关闭或锁屏", null, latestType, latestTime,
                 rawPackageName, rawType, rawTime, eventCount, orderedHistory
             )
         }
 
+        freshStart = false
         return if (foregroundPackage.isNullOrBlank()) {
             ForegroundResult(
                 "无法确认前台应用（UNKNOWN）", null, latestType, latestTime,
@@ -285,6 +307,7 @@ class UsageStatsProbe(private val context: Context) {
         foregroundBeforeLock = null
         lockBoundaryTimeMillis = 0L
         unlockConfirmationPending = false
+        freshStart = true
         foregroundHistory.clear()
     }
 
@@ -294,5 +317,7 @@ class UsageStatsProbe(private val context: Context) {
         const val MAX_HISTORY_RECORDS = 100
         /** UsageEvents publication may lag a couple of seconds behind wall clock. */
         const val EVENT_PUBLISH_TOLERANCE_MILLIS = 2_000L
+        /** Upper bound for post-boot / post-restart foreground evidence. */
+        const val RESTART_EVIDENCE_WINDOW_MILLIS = 60_000L
     }
 }
