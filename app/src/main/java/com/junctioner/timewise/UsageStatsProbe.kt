@@ -53,6 +53,7 @@ class UsageStatsProbe(private val context: Context) {
     private var lockBoundaryTimeMillis = 0L
     private var unlockConfirmationPending = false
     private var freshStart = true
+    private val processStartedElapsedMs = SystemClock.elapsedRealtime()
     private val foregroundHistory = linkedMapOf<String, ForegroundRecord>()
 
     @Synchronized
@@ -203,11 +204,12 @@ class UsageStatsProbe(private val context: Context) {
             }
         }
         if (freshStart && state.packageName == null && !selfResume.triggered) {
-            // elapsedRealtime starts at boot (and resets with the process), so a
-            // bounded window from boot/process start excludes the pre-restart
-            // ACTIVITY_RESUMED that shutdown never emits a PAUSED for.
+            // elapsedRealtime starts at boot, so measure the window from this
+            // probe's construction (boot receiver or process restart) to exclude
+            // the pre-restart ACTIVITY_RESUMED that shutdown never emits a PAUSED for.
             val evidenceWindowMillis =
-                SystemClock.elapsedRealtime().coerceAtMost(RESTART_EVIDENCE_WINDOW_MILLIS)
+                (SystemClock.elapsedRealtime() - processStartedElapsedMs)
+                    .coerceAtMost(RESTART_EVIDENCE_WINDOW_MILLIS)
             state = ForegroundBoundaryPolicy.resolveRestartConfirmation(
                 state = state,
                 events = probeEvents,
