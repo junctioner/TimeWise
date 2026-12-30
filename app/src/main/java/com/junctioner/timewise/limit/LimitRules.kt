@@ -118,8 +118,8 @@ object LimitRules {
      *
      * The cursor makes grants sequential: later authorizations cannot consume
      * the same elapsed interval as an earlier authorization. A legacy -1 grant
-     * baseline is treated as predating this session; database migration rebases
-     * existing ACTIVE grants to migration time before the new code is used.
+     * baseline is treated as predating this session; migration leaves old rows
+     * at -1 and process recovery invalidates any session that crossed the upgrade.
      */
     fun allocateSessionExtensionConsumption(
         authorizations: List<ExtraAuthorizationEntity>,
