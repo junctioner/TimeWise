@@ -373,7 +373,6 @@ class LimitManagerTest {
         assertEquals(250L, evaluation.remainingExtensionSeconds)
     }
 
-}
     @Test
     fun extensionGrantIsRejectedBeforeEffectiveDailyLimitIsReached() = runBlocking {
         var rejected = false
@@ -392,3 +391,4 @@ class LimitManagerTest {
         assertEquals(0, manager.evaluate(pkg, cycle)?.extensionCount)
     }
 
+}
