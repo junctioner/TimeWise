@@ -154,6 +154,9 @@ class LimitManager(
         require(LimitRules.isAllowedExtensionDuration(durationSeconds)) {
             "extension duration must be 300 or 600 seconds: $durationSeconds"
         }
+        require(grantElapsedRealtimeMs >= -1L && grantBootCount >= -1L) {
+            "grant monotonic baseline and boot count must be non-negative or unknown (-1)"
+        }
         var created: ExtraAuthorizationEntity? = null
         transact {
             val app = managedAppDao.get(packageName)
