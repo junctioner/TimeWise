@@ -31,5 +31,13 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+      - name: Export Room schemas (no APK build)
+        run: gradle --no-daemon :app:kspDebugKotlin
       - name: Run JVM unit tests
         run: gradle --no-daemon :app:testDebugUnitTest
+      - name: Upload generated Room schema
+        uses: actions/upload-artifact@v4
+        with:
+          name: room-schema-v2
+          path: app/schemas/com.junctioner.timewise.data.TimeWiseDatabase/2.json
+          if-no-files-found: error
