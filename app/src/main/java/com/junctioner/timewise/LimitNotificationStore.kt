@@ -100,6 +100,18 @@ class LimitNotificationStore(context: Context) {
     fun clearPending(cycleId: String, packageName: String): Boolean =
         preferences.edit().remove(pendingKey(cycleId, packageName)).commit()
 
+    /**
+     * Called only after an extension grant has been committed successfully.
+     * Remove the pending reminder and reached latch in one preferences commit,
+     * so the next projected limit episode can notify normally.
+     */
+    @Synchronized
+    fun clearForExtension(cycleId: String, packageName: String): Boolean =
+        preferences.edit()
+            .remove(pendingKey(cycleId, packageName))
+            .remove(reachedKey(cycleId, packageName))
+            .commit()
+
     private fun reachedKey(cycleId: String, packageName: String): String =
         "reached:$cycleId:$packageName"
 
