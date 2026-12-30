@@ -120,7 +120,7 @@ class LimitManagerTest {
     @Test
     fun extensionConsumesOnlyValidForegroundBeyondNormalLimit() = runBlocking {
         manager.transact { manager.applyValidUsageInTransaction(close(60L)) }
-        manager.grantExtension(pkg, 300L, cycle, 2_000L)
+        manager.grantExtension(pkg, 300L, cycle, 2_000L, effectiveUsedSeconds = 100L)
         assertEquals(OverLimitStatus.WITHIN_LIMIT, manager.evaluate(pkg, cycle)?.status)
 
         manager.transact { manager.applyValidUsageInTransaction(close(60L)) }
@@ -136,7 +136,7 @@ class LimitManagerTest {
     @Test
     fun extensionIsPausedWhenUsageIsInterrupted() = runBlocking {
         manager.transact { manager.applyValidUsageInTransaction(close(100L)) }
-        manager.grantExtension(pkg, 300L, cycle, 2_000L)
+        manager.grantExtension(pkg, 300L, cycle, 2_000L, effectiveUsedSeconds = 100L)
         // INVALID 中断区间不结算、不消耗授权
         manager.transact {
             manager.applyValidUsageInTransaction(
@@ -152,20 +152,20 @@ class LimitManagerTest {
     fun onlyFiveOrTenMinutesAllowedAndAtMostTwoPerCycle() = runBlocking {
         var rejectedInvalidDuration = false
         try {
-            manager.grantExtension(pkg, 60L, cycle, 2_000L)
+            manager.grantExtension(pkg, 60L, cycle, 2_000L, effectiveUsedSeconds = 100L)
         } catch (_: IllegalArgumentException) {
             rejectedInvalidDuration = true
         }
         assertTrue(rejectedInvalidDuration)
 
         val first = manager.grantExtension(pkg, 300L, cycle, 2_000L)
-        val second = manager.grantExtension(pkg, 600L, cycle, 3_000L)
+        val second = manager.grantExtension(pkg, 600L, cycle, 3_000L, effectiveUsedSeconds = 100L)
         assertEquals(1, first.dailySequence)
         assertEquals(2, second.dailySequence)
 
         var rejectedThird = false
         try {
-            manager.grantExtension(pkg, 300L, cycle, 4_000L)
+            manager.grantExtension(pkg, 300L, cycle, 4_000L, effectiveUsedSeconds = 100L)
         } catch (_: IllegalArgumentException) {
             rejectedThird = true
         }
@@ -236,7 +236,8 @@ class LimitManagerTest {
             cycleId = cycle,
             nowMs = 130_000L,
             grantElapsedRealtimeMs = 130_000L,
-            grantBootCount = 7L
+            grantBootCount = 7L,
+            effectiveUsedSeconds = 100L
         )
         val projected = manager.evaluateProjectedUsage(
             packageName = pkg,
@@ -276,7 +277,8 @@ class LimitManagerTest {
             cycleId = cycle,
             nowMs = 1_000L,
             grantElapsedRealtimeMs = 500_000L,
-            grantBootCount = 6L
+            grantBootCount = 6L,
+            effectiveUsedSeconds = 100L
         )
         val activeClose = SessionClose(
             segment = ActiveSegment(pkg, cycle, 1L, 10_000L),
@@ -305,7 +307,8 @@ class LimitManagerTest {
             cycleId = cycle,
             nowMs = 120_000L,
             grantElapsedRealtimeMs = 120_000L,
-            grantBootCount = -1L
+            grantBootCount = -1L,
+            effectiveUsedSeconds = 100L
         )
         val activeClose = SessionClose(
             segment = ActiveSegment(pkg, cycle, 1L, 10_000L),
