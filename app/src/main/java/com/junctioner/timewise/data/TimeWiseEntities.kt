@@ -132,12 +132,11 @@ data class ExtraAuthorizationEntity(
     @ColumnInfo(name = "consumed_seconds") val consumedSeconds: Long = 0,
     /** 剩余时长，秒 = granted_duration_seconds - consumed_seconds，同一事务内同步。 */
     @ColumnInfo(name = "remaining_seconds") val remainingSeconds: Long,
-    /** 授权时刻，epoch ms。 */
     /** 授权时刻，epoch ms，仅用于展示与审计，不参与时长差计算。 */
     @ColumnInfo(name = "granted_at_ms") val grantedAtMs: Long,
     /**
      * 授权时刻的 SystemClock.elapsedRealtime() 毫秒，与当前进程内会话基准同源。
-     * -1 表示旧版本数据/未知基准；迁移时 ACTIVE 授权会被安全重置到迁移时刻。
+     * -1 表示旧版本数据/未知基准；迁移后按新会话起点作为授权已存在的安全边界。
      */
     @ColumnInfo(name = "granted_elapsed_realtime_ms", defaultValue = "-1")
     val grantedElapsedRealtimeMs: Long = -1L,
