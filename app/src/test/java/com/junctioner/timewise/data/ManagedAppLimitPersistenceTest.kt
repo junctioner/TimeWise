@@ -277,7 +277,8 @@ class ManagedAppLimitPersistenceTest {
                     cycleId = cycleId,
                     nowMs = now,
                     grantElapsedRealtimeMs = 12_345L,
-                    grantBootCount = 4L
+                    grantBootCount = 4L,
+                    effectiveUsedSeconds = 1800L
                 )
                 val first = database.extraAuthorizationDao()
                     .listForCycleAndPackage(cycleId, packageName).single()
@@ -291,7 +292,8 @@ class ManagedAppLimitPersistenceTest {
                     cycleId = cycleId,
                     nowMs = now + 1L,
                     grantElapsedRealtimeMs = 12_346L,
-                    grantBootCount = 4L
+                    grantBootCount = 4L,
+                    effectiveUsedSeconds = 1800L
                 )
                 val availability = ManagedAppLimitRepository.extensionAvailability(
                     database, packageName, cycleId
@@ -309,7 +311,8 @@ class ManagedAppLimitPersistenceTest {
                         cycleId = cycleId,
                         nowMs = now + 2L,
                         grantElapsedRealtimeMs = 12_347L,
-                        grantBootCount = 4L
+                        grantBootCount = 4L,
+                        effectiveUsedSeconds = 1800L
                     )
                 } catch (_: IllegalArgumentException) {
                     rejectedThird = true
