@@ -55,7 +55,6 @@ class LimitNotificationStore(context: Context) {
             try {
                 val previous = JSONObject(existing)
                 if (previous.optString("appLabel") == appLabel &&
-                    previous.optLong("usedSeconds", -1L) == usedSeconds.coerceAtLeast(0L) &&
                     previous.optLong("limitSeconds", -1L) == limitSeconds.coerceAtLeast(0L)
                 ) return true
             } catch (_: Exception) {
