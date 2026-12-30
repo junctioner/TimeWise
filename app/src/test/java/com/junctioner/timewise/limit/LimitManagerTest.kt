@@ -328,6 +328,34 @@ class LimitManagerTest {
     }
 
     @Test
+    fun unknownGrantBootIdentityWithKnownCurrentBootDoesNotBackdateConsumption() = runBlocking {
+        manager.grantExtension(
+            packageName = pkg,
+            durationSeconds = 300L,
+            cycleId = cycle,
+            nowMs = 120_000L,
+            grantElapsedRealtimeMs = 120_000L,
+            grantBootCount = -1L,
+            effectiveUsedSeconds = 100L
+        )
+        val activeClose = SessionClose(
+            segment = ActiveSegment(pkg, cycle, 1L, 10_000L),
+            endWallMs = 151_000L,
+            endElapsedMs = 160_000L,
+            reason = SessionEndReason.APP_SWITCH,
+            status = SessionEndStatus.VALID,
+            elapsedSeconds = 150L,
+            cycleStartMs = 0L,
+            cycleEndMs = 86_400_000L
+        )
+        manager.transact {
+            manager.applyValidUsageInTransaction(activeClose, currentBootCount = 7L)
+        }
+        assertEquals(0L, manager.evaluate(pkg, cycle)?.consumedExtensionSeconds)
+        assertEquals(300L, manager.evaluate(pkg, cycle)?.remainingExtensionSeconds)
+    }
+
+    @Test
     fun sequentialGrantsDoNotConsumeBeforeEachGrantOrDoubleCountElapsedTime() = runBlocking {
         authDao.insert(
             ExtraAuthorizationEntity(
