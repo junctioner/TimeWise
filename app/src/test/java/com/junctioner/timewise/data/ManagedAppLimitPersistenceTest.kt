@@ -346,7 +346,7 @@ class ManagedAppLimitPersistenceTest {
                         totalEffectiveSeconds = 100L,
                         appliedLimitSeconds = 100L,
                         overLimitStatus = OverLimitStatus.LIMIT_REACHED,
-                        summaryData = "{\\"extensionCount\\":0,\\"extensionConsumedSeconds\\":0}"
+                        summaryData = """{"extensionCount":0,"extensionConsumedSeconds":0}"""
                     )
                 )
 
