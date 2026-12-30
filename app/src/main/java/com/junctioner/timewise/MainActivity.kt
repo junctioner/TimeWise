@@ -15,9 +15,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.junctioner.timewise.data.LimitRuleEntity
+import com.junctioner.timewise.data.ManagedAppLimitRepository
 import com.junctioner.timewise.data.ManagedAppEntity
 import com.junctioner.timewise.data.ManagementStatus
 import com.junctioner.timewise.data.TimeWiseDatabase
+import com.junctioner.timewise.limit.LimitRules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -62,8 +65,11 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
     val database = remember(context) { TimeWiseDatabase.build(context) }
     val scope = rememberCoroutineScope()
     var managedApps by remember { mutableStateOf<Map<String, ManagedAppEntity>>(emptyMap()) }
+    var limitRules by remember { mutableStateOf<Map<String, LimitRuleEntity>>(emptyMap()) }
     var managementError by remember { mutableStateOf<String?>(null) }
     var managementBusyPackage by remember { mutableStateOf<String?>(null) }
+    var editingLimitApp by remember { mutableStateOf<LaunchableApp?>(null) }
+    var limitInputMinutes by remember { mutableStateOf("") }
 
     DisposableEffect(database) {
         onDispose { database.close() }
@@ -71,9 +77,20 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
 
     LaunchedEffect(database, refreshKey) {
         try {
-            managedApps = withContext(Dispatchers.IO) {
-                database.managedAppDao().listAll().associateBy { it.packageName }
+            val loaded = withContext(Dispatchers.IO) {
+                ManagedAppLimitRepository.ensureDefaultRulesForActiveApps(
+                    database = database,
+                    nowMs = System.currentTimeMillis()
+                )
+                Pair(
+                    database.managedAppDao().listAll().associateBy { it.packageName },
+                    database.managedAppDao().listActive().mapNotNull { app ->
+                        database.limitRuleDao().get(app.packageName)?.let { app.packageName to it }
+                    }.toMap()
+                )
             }
+            managedApps = loaded.first
+            limitRules = loaded.second
             managementError = null
         } catch (t: Throwable) {
             managementError = t.message ?: t.javaClass.simpleName
@@ -128,11 +145,55 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
                             effectiveFromDate = LocalDate.now().plusDays(1).format(dateFormatter)
                         )
                     }
-                    database.managedAppDao().upsert(entity)
+                    ManagedAppLimitRepository.upsertManagedApp(
+                        database = database,
+                        app = entity,
+                        nowMs = now
+                    )
                 }
-                managedApps = withContext(Dispatchers.IO) {
-                    database.managedAppDao().listAll().associateBy { it.packageName }
+                val loaded = withContext(Dispatchers.IO) {
+                    Pair(
+                        database.managedAppDao().listAll().associateBy { it.packageName },
+                        database.managedAppDao().listActive().mapNotNull { item ->
+                            database.limitRuleDao().get(item.packageName)?.let { item.packageName to it }
+                        }.toMap()
+                    )
                 }
+                managedApps = loaded.first
+                limitRules = loaded.second
+                managementError = null
+            } catch (t: Throwable) {
+                managementError = t.message ?: t.javaClass.simpleName
+            } finally {
+                managementBusyPackage = null
+            }
+        }
+    }
+
+    fun saveLimit(app: LaunchableApp) {
+        val minutes = limitInputMinutes.toLongOrNull()
+        if (minutes == null || minutes <= 0L || minutes > Long.MAX_VALUE / 60L) {
+            managementError = "每日限额请输入大于 0 的整数分钟数"
+            return
+        }
+        scope.launch {
+            managementBusyPackage = app.packageName
+            try {
+                withContext(Dispatchers.IO) {
+                    val now = System.currentTimeMillis()
+                    ManagedAppLimitRepository.scheduleLimitChange(
+                        database = database,
+                        packageName = app.packageName,
+                        newLimitMinutes = minutes,
+                        nowMs = now
+                    )
+                }
+                limitRules = withContext(Dispatchers.IO) {
+                    database.managedAppDao().listActive().mapNotNull { item ->
+                        database.limitRuleDao().get(item.packageName)?.let { item.packageName to it }
+                    }.toMap()
+                }
+                editingLimitApp = null
                 managementError = null
             } catch (t: Throwable) {
                 managementError = t.message ?: t.javaClass.simpleName
@@ -279,11 +340,33 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
+                                val rule = limitRules[app.packageName]
+                                if (rule != null) {
+                                    Text(
+                                        "当前每日额度：${rule.activeLimitSeconds / 60L} 分钟",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    if (rule.pendingLimitSeconds != null && rule.pendingEffectiveDate != null) {
+                                        Text(
+                                            "待生效：${rule.pendingLimitSeconds / 60L} 分钟（${rule.pendingEffectiveDate} 起）",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
                             } else if (managed?.managementStatus == ManagementStatus.REMOVED) {
                                 Text("曾加入管理，当前已移除", style = MaterialTheme.typography.bodySmall)
                             }
                             Row {
                                 if (isActive) {
+                                    OutlinedButton(
+                                        enabled = managementBusyPackage != app.packageName,
+                                        onClick = {
+                                            limitInputMinutes = ((limitRules[app.packageName]?.activeLimitSeconds
+                                                ?: LimitRules.DEFAULT_ACTIVE_LIMIT_SECONDS) / 60L).toString()
+                                            editingLimitApp = app
+                                        }
+                                    ) { Text("调整限额") }
                                     OutlinedButton(
                                         enabled = managementBusyPackage != app.packageName,
                                         onClick = { setManaged(app, managed) }
@@ -306,6 +389,37 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
 
             else -> DatabaseInspectorScreen(context, refreshKey, onRefresh)
         }
+    }
+
+    editingLimitApp?.let { app ->
+        AlertDialog(
+            onDismissRequest = { editingLimitApp = null },
+            title = { Text("调整每日限额") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(app.label)
+                    OutlinedTextField(
+                        value = limitInputMinutes,
+                        onValueChange = { value -> limitInputMinutes = value.filter { it.isDigit() } },
+                        label = { Text("每日限额（分钟）") },
+                        singleLine = true
+                    )
+                    Text(
+                        "修改后次日生效；今天继续执行当前额度。同一天再次修改会覆盖之前的待生效设置。",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = managementBusyPackage != app.packageName,
+                    onClick = { saveLimit(app) }
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingLimitApp = null }) { Text("取消") }
+            }
+        )
     }
 }
 
