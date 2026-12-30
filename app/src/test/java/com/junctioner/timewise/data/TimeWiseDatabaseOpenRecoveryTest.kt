@@ -1,6 +1,7 @@
 package com.junctioner.timewise.data
 
 import android.database.sqlite.SQLiteConstraintException
+import android.database.sqlite.SQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import kotlinx.coroutines.runBlocking
@@ -135,7 +136,7 @@ class TimeWiseDatabaseOpenRecoveryTest {
                 "SELECT package_name, cycle_id, daily_sequence, granted_duration_seconds, consumed_seconds, " +
                     "remaining_seconds, granted_at_ms, authorization_status, granted_elapsed_realtime_ms, " +
                     "granted_boot_count FROM extra_authorizations WHERE authorization_id = 1",
-                null
+                emptyArray<Any?>()
             ).use { cursor ->
                 assertEquals(true, cursor.moveToFirst())
                 assertEquals("legacy.package", cursor.getString(0))
