@@ -100,4 +100,48 @@ class TimeWiseDatabaseOpenRecoveryTest {
         }
         }
     }
+
+    @Test
+    fun migrationOneToTwoPreservesExistingAuthorizationsAndAddsUnknownMonotonicBaseline(): Unit {
+        val raw = SQLiteDatabase.create(null)
+        try {
+            raw.execSQL(
+                "CREATE TABLE extra_authorizations (" +
+                    "authorization_id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "package_name TEXT NOT NULL, cycle_id TEXT NOT NULL, daily_sequence INTEGER NOT NULL, " +
+                    "granted_duration_seconds INTEGER NOT NULL, consumed_seconds INTEGER NOT NULL, " +
+                    "remaining_seconds INTEGER NOT NULL, granted_at_ms INTEGER NOT NULL, " +
+                    "authorization_status TEXT NOT NULL)"
+            )
+            raw.execSQL(
+                "INSERT INTO extra_authorizations(authorization_id, package_name, cycle_id, daily_sequence, " +
+                    "granted_duration_seconds, consumed_seconds, remaining_seconds, granted_at_ms, " +
+                    "authorization_status) VALUES(1, 'legacy.package', '2026-12-28', 1, 300, 45, 255, 123456, 'ACTIVE')"
+            )
+
+            TimeWiseDatabase.MIGRATION_1_2.migrate(raw)
+
+            raw.rawQuery(
+                "SELECT package_name, cycle_id, daily_sequence, granted_duration_seconds, consumed_seconds, " +
+                    "remaining_seconds, granted_at_ms, authorization_status, granted_elapsed_realtime_ms, " +
+                    "granted_boot_count FROM extra_authorizations WHERE authorization_id = 1",
+                null
+            ).use { cursor ->
+                assertEquals(true, cursor.moveToFirst())
+                assertEquals("legacy.package", cursor.getString(0))
+                assertEquals("2026-12-28", cursor.getString(1))
+                assertEquals(1, cursor.getInt(2))
+                assertEquals(300L, cursor.getLong(3))
+                assertEquals(45L, cursor.getLong(4))
+                assertEquals(255L, cursor.getLong(5))
+                assertEquals(123456L, cursor.getLong(6))
+                assertEquals("ACTIVE", cursor.getString(7))
+                assertEquals(-1L, cursor.getLong(8))
+                assertEquals(-1L, cursor.getLong(9))
+            }
+        } finally {
+            raw.close()
+        }
+    }
+
 }
