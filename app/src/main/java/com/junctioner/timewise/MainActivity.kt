@@ -212,7 +212,6 @@ private fun LimitReachedScreen(
             try {
                 val updatedAvailability = withContext(Dispatchers.IO) {
                     val nowMs = System.currentTimeMillis()
-                    val grantElapsedMs = SystemClock.elapsedRealtime()
                     val grantBootCount = BootCount.current(context)
                     require(grantBootCount >= 0L) {
                         "当前设备无法读取启动标识，暂不能安全创建延长授权。"
@@ -223,9 +222,7 @@ private fun LimitReachedScreen(
                         durationSeconds = durationSeconds,
                         cycleId = prompt.cycleId,
                         nowMs = nowMs,
-                        grantElapsedRealtimeMs = grantElapsedMs,
-                        grantBootCount = grantBootCount,
-                        effectiveUsedSeconds = prompt.usedSeconds
+                        grantBootCount = grantBootCount
                     )
                     LimitNotificationStore(context).apply {
                         clearPending(prompt.cycleId, prompt.packageName)
