@@ -51,8 +51,9 @@ abstract class TimeWiseDatabase : RoomDatabase() {
 
         /**
          * Add the same-process monotonic grant baseline without discarding local history.
-         * Existing ACTIVE authorizations are rebased to migration time: pre-upgrade
-         * session intervals cannot be proven against a monotonic grant timestamp.
+         * Existing authorizations keep an unknown (-1) boot baseline. A process-boundary
+         * restore invalidates any active session, so the next session starts after
+         * migration and treats legacy grants as predating that session.
          */
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
