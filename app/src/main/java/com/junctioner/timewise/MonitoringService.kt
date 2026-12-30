@@ -45,6 +45,7 @@ class MonitoringService : Service() {
     private var permissionLost = false
     private var lastSuccessfulSampleElapsedMs: Long? = null
     private var lastSuccessfulSampleWallMs: Long? = null
+    private var notificationPermissionWarningLogged = false
 
     override fun onCreate() {
         super.onCreate()
@@ -196,15 +197,22 @@ class MonitoringService : Service() {
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            Log.w(TAG, "limit reached but notification permission is not granted")
+            if (!notificationPermissionWarningLogged) {
+                Log.w(TAG, "limit reached but notification permission is not granted")
+                notificationPermissionWarningLogged = true
+            }
             return
         }
 
         val manager = getSystemService(NotificationManager::class.java)
         if (!manager.areNotificationsEnabled()) {
-            Log.w(TAG, "limit reached but app notifications are disabled")
+            if (!notificationPermissionWarningLogged) {
+                Log.w(TAG, "limit reached but app notifications are disabled")
+                notificationPermissionWarningLogged = true
+            }
             return
         }
+        notificationPermissionWarningLogged = false
 
         val appLabel = try {
             val info = packageManager.getApplicationInfo(outcome.packageName, 0)
@@ -241,7 +249,9 @@ class MonitoringService : Service() {
             manager.notify(notificationId(outcome.cycleId, outcome.packageName), notification)
             // Persist only after notify succeeds. If Android rejects the post,
             // the next successful sample can retry instead of losing the alert.
-            store.markReachedNotified(outcome.cycleId, outcome.packageName)
+            if (!store.markReachedNotified(outcome.cycleId, outcome.packageName)) {
+                Log.w(TAG, "limit notification posted but episode latch could not be persisted")
+            }
         } catch (security: SecurityException) {
             Log.w(TAG, "unable to post limit notification", security)
         }
