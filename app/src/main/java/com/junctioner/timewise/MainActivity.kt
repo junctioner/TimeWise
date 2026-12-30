@@ -209,6 +209,10 @@ private fun LimitReachedScreen(
                 val updatedAvailability = withContext(Dispatchers.IO) {
                     val nowMs = System.currentTimeMillis()
                     val grantElapsedMs = SystemClock.elapsedRealtime()
+                    val grantBootCount = grantBootCount
+                    require(grantBootCount >= 0L) {
+                        "当前设备无法读取启动标识，暂不能安全创建延长授权。"
+                    }
                     ManagedAppLimitRepository.grantExtension(
                         database = database,
                         packageName = prompt.packageName,
