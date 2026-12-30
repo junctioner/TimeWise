@@ -41,7 +41,8 @@ object ManagedAppLimitRepository {
         cycleId: String,
         nowMs: Long,
         grantElapsedRealtimeMs: Long,
-        grantBootCount: Long
+        grantBootCount: Long,
+        effectiveUsedSeconds: Long
     ): ExtraAuthorizationEntity {
         require(CycleKeys.boundaryOf(nowMs).cycleId == cycleId) {
             "extension authorization cannot be granted outside the current cycle"
@@ -59,7 +60,8 @@ object ManagedAppLimitRepository {
             cycleId = cycleId,
             nowMs = nowMs,
             grantElapsedRealtimeMs = grantElapsedRealtimeMs,
-            grantBootCount = grantBootCount
+            grantBootCount = grantBootCount,
+            effectiveUsedSeconds = effectiveUsedSeconds
         )
     }
 
