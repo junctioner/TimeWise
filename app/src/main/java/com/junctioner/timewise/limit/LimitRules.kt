@@ -125,7 +125,8 @@ object LimitRules {
         authorizations: List<ExtraAuthorizationEntity>,
         sessionStartElapsedMs: Long,
         sessionEndElapsedMs: Long,
-        overageStartElapsedMs: Long
+        overageStartElapsedMs: Long,
+        currentBootCount: Long
     ): ExtensionConsumption {
         if (sessionEndElapsedMs <= sessionStartElapsedMs) {
             return ExtensionConsumption(emptyList(), 0L)
@@ -140,8 +141,13 @@ object LimitRules {
                 authorization.remainingSeconds <= 0L
             ) continue
 
-            val grantElapsedMs = authorization.grantedElapsedRealtimeMs
-                .takeIf { it >= 0L } ?: sessionStartElapsedMs
+            val grantElapsedMs = when {
+                authorization.grantedElapsedRealtimeMs < 0L -> sessionStartElapsedMs
+                currentBootCount >= 0L && authorization.grantedBootCount == currentBootCount ->
+                    authorization.grantedElapsedRealtimeMs
+                currentBootCount >= 0L -> sessionStartElapsedMs // grant predates this device boot
+                else -> sessionEndElapsedMs // unknown boot identity: never backdate consumption
+            }
             val eligibleStartMs = maxOf(cursorElapsedMs, sessionStartElapsedMs, grantElapsedMs)
             if (eligibleStartMs >= sessionEndElapsedMs) {
                 cursorElapsedMs = eligibleStartMs
