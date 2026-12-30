@@ -41,6 +41,17 @@ class LimitRulesTest {
     }
 
     @Test
+    fun newManagedAppStartsWithThirtyMinuteDefaultLimit() {
+        val rule = LimitRules.defaultRule("com.example.app", 1234L)
+        assertEquals("com.example.app", rule.packageName)
+        assertEquals(1800L, rule.activeLimitSeconds)
+        assertNull(rule.pendingLimitSeconds)
+        assertNull(rule.pendingEffectiveDate)
+        assertEquals(1234L, rule.createdAtMs)
+        assertEquals(1234L, rule.updatedAtMs)
+    }
+
+    @Test
     fun limitChangeTakesEffectNextDayAndLastEditWins() {
         val first = LimitRules.scheduleLimitChange(null, "com.example.app", 1200L, "2026-12-28", 100L)
         assertEquals(1800L, first.activeLimitSeconds)
