@@ -1,12 +1,16 @@
 package com.junctioner.timewise
 
+import android.Manifest
 import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.junctioner.timewise.data.LimitRuleEntity
 import com.junctioner.timewise.data.ManagedAppLimitRepository
@@ -33,26 +38,143 @@ import java.util.Locale
 
 data class LaunchableApp(val label: String, val packageName: String)
 
+data class LimitPrompt(
+    val packageName: String,
+    val appLabel: String,
+    val cycleId: String,
+    val usedSeconds: Long,
+    val limitSeconds: Long
+)
+
 class MainActivity : ComponentActivity() {
     private val refreshKey = mutableStateOf(0)
+    private val limitPrompt = mutableStateOf<LimitPrompt?>(null)
+    private val showNotificationPermissionPrompt = mutableStateOf(false)
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        showNotificationPermissionPrompt.value = false
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        limitPrompt.value = intent.toLimitPrompt()
         if (MonitorEnabledStore.isEnabled(this)) {
             startForegroundService(Intent(this, MonitoringService::class.java))
+            maybeRequestNotificationPermission()
         }
         setContent {
             MaterialTheme {
                 Surface(Modifier.fillMaxSize()) {
-                    ProbeScreen(this, refreshKey.value) { refreshKey.value++ }
+                    val prompt = limitPrompt.value
+                    if (prompt == null) {
+                        ProbeScreen(this, refreshKey.value) { refreshKey.value++ }
+                    } else {
+                        LimitReachedScreen(prompt) { returnToHome() }
+                    }
+                    if (prompt == null && showNotificationPermissionPrompt.value) {
+                        AlertDialog(
+                            onDismissRequest = { showNotificationPermissionPrompt.value = false },
+                            title = { Text(getString(R.string.notification_permission_title)) },
+                            text = { Text(getString(R.string.notification_permission_body)) },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    showNotificationPermissionPrompt.value = false
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }) { Text(getString(R.string.notification_permission_allow)) }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = {
+                                    showNotificationPermissionPrompt.value = false
+                                }) { Text(getString(R.string.notification_permission_later)) }
+                            }
+                        )
+                    }
                 }
             }
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        limitPrompt.value = intent.toLimitPrompt()
+    }
+
     override fun onResume() {
         super.onResume()
         refreshKey.value++
+    }
+
+    private fun maybeRequestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) return
+        val preferences = getSharedPreferences("timewise_permission_prompts", MODE_PRIVATE)
+        if (!preferences.getBoolean("notification_prompt_shown", false)) {
+            preferences.edit().putBoolean("notification_prompt_shown", true).apply()
+            showNotificationPermissionPrompt.value = true
+        }
+    }
+
+    private fun returnToHome() {
+        startActivity(
+            Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_HOME)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        finish()
+    }
+
+    companion object {
+        const val EXTRA_LIMIT_PACKAGE = "com.junctioner.timewise.extra.LIMIT_PACKAGE"
+        const val EXTRA_LIMIT_APP_LABEL = "com.junctioner.timewise.extra.LIMIT_APP_LABEL"
+        const val EXTRA_LIMIT_CYCLE = "com.junctioner.timewise.extra.LIMIT_CYCLE"
+        const val EXTRA_LIMIT_USED_SECONDS = "com.junctioner.timewise.extra.LIMIT_USED_SECONDS"
+        const val EXTRA_LIMIT_SECONDS = "com.junctioner.timewise.extra.LIMIT_SECONDS"
+    }
+}
+
+private fun Intent.toLimitPrompt(): LimitPrompt? {
+    val packageName = getStringExtra(MainActivity.EXTRA_LIMIT_PACKAGE) ?: return null
+    return LimitPrompt(
+        packageName = packageName,
+        appLabel = getStringExtra(MainActivity.EXTRA_LIMIT_APP_LABEL) ?: packageName,
+        cycleId = getStringExtra(MainActivity.EXTRA_LIMIT_CYCLE) ?: return null,
+        usedSeconds = getLongExtra(MainActivity.EXTRA_LIMIT_USED_SECONDS, 0L),
+        limitSeconds = getLongExtra(MainActivity.EXTRA_LIMIT_SECONDS, 0L)
+    )
+}
+
+@Composable
+private fun LimitReachedScreen(prompt: LimitPrompt, onReturnHome: () -> Unit) {
+    BackHandler(onBack = onReturnHome)
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = stringResource(R.string.limit_page_title),
+            style = MaterialTheme.typography.headlineMedium
+        )
+        Spacer(Modifier.height(20.dp))
+        Text(prompt.appLabel, style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "今日已使用 ${(prompt.usedSeconds.coerceAtLeast(0L) + 59L) / 60L} 分钟 / " +
+                "每日限额 ${(prompt.limitSeconds.coerceAtLeast(0L) + 59L) / 60L} 分钟",
+            style = MaterialTheme.typography.bodyLarge
+        )
+        Spacer(Modifier.height(16.dp))
+        Text(
+            stringResource(R.string.limit_page_body),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.height(24.dp))
+        Button(onClick = onReturnHome) {
+            Text(stringResource(R.string.limit_page_return_home))
+        }
     }
 }
 
