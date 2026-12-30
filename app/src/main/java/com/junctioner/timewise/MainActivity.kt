@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -71,7 +72,7 @@ class MainActivity : ComponentActivity() {
                     if (prompt == null) {
                         ProbeScreen(this, refreshKey.value) { refreshKey.value++ }
                     } else {
-                        LimitReachedScreen(prompt) { acknowledgeLimitPrompt(prompt) }
+                        LimitReachedScreen(this, prompt) { acknowledgeLimitPrompt(prompt) }
                     }
                     if (prompt == null && showNotificationPermissionPrompt.value) {
                         AlertDialog(
@@ -164,8 +165,91 @@ private fun Intent.toLimitPrompt(): LimitPrompt? {
 }
 
 @Composable
-private fun LimitReachedScreen(prompt: LimitPrompt, onReturnHome: () -> Unit) {
+private fun LimitReachedScreen(
+    context: Context,
+    prompt: LimitPrompt,
+    onReturnHome: () -> Unit
+) {
     BackHandler(onBack = onReturnHome)
+    val database = remember(context) { TimeWiseDatabase.build(context) }
+    val scope = rememberCoroutineScope()
+    var availability by remember(prompt.packageName, prompt.cycleId) {
+        mutableStateOf<ManagedAppLimitRepository.ExtensionAvailability?>(null)
+    }
+    var extensionBusy by remember { mutableStateOf(false) }
+    var extensionMessage by remember { mutableStateOf<String?>(null) }
+    var extensionGranted by remember { mutableStateOf(false) }
+
+    DisposableEffect(database) {
+        onDispose { database.close() }
+    }
+
+    LaunchedEffect(database, prompt.packageName, prompt.cycleId) {
+        availability = runCatching {
+            withContext(Dispatchers.IO) {
+                ManagedAppLimitRepository.extensionAvailability(
+                    database = database,
+                    packageName = prompt.packageName,
+                    cycleId = prompt.cycleId
+                )
+            }
+        }.getOrNull()
+    }
+
+    fun grantExtension(durationSeconds: Long) {
+        if (prompt.usedSeconds < prompt.limitSeconds) {
+            extensionMessage = "当前记录尚未达到限额，不能申请延长。"
+            return
+        }
+        scope.launch {
+            extensionBusy = true
+            extensionMessage = null
+            try {
+                val updatedAvailability = withContext(Dispatchers.IO) {
+                    val nowMs = System.currentTimeMillis()
+                    val grantElapsedMs = SystemClock.elapsedRealtime()
+                    ManagedAppLimitRepository.grantExtension(
+                        database = database,
+                        packageName = prompt.packageName,
+                        durationSeconds = durationSeconds,
+                        cycleId = prompt.cycleId,
+                        nowMs = nowMs,
+                        grantElapsedRealtimeMs = grantElapsedMs
+                    )
+                    LimitNotificationStore(context).apply {
+                        clearPending(prompt.cycleId, prompt.packageName)
+                        clearReached(prompt.cycleId, prompt.packageName)
+                    }
+                    ManagedAppLimitRepository.extensionAvailability(
+                        database = database,
+                        packageName = prompt.packageName,
+                        cycleId = prompt.cycleId
+                    )
+                }
+                availability = updatedAvailability
+                extensionGranted = true
+                extensionMessage = "已授权延长 " + (durationSeconds / 60L) +
+                    " 分钟。只在该应用处于有效前台时消耗。"
+            } catch (t: Throwable) {
+                extensionMessage = t.message ?: "申请延长失败，请稍后重试。"
+            } finally {
+                extensionBusy = false
+            }
+        }
+    }
+
+    fun returnToTargetApp() {
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(prompt.packageName)
+        if (launchIntent == null) {
+            extensionMessage = "无法启动该应用，请从桌面手动打开。"
+        } else {
+            runCatching { context.startActivity(launchIntent) }
+                .onFailure {
+                    extensionMessage = "打开应用失败：" + (it.message ?: it.javaClass.simpleName)
+                }
+        }
+    }
+
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.Center,
@@ -179,8 +263,8 @@ private fun LimitReachedScreen(prompt: LimitPrompt, onReturnHome: () -> Unit) {
         Text(prompt.appLabel, style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(8.dp))
         Text(
-            "今日已使用 ${(prompt.usedSeconds.coerceAtLeast(0L) + 59L) / 60L} 分钟 / " +
-                "每日限额 ${(prompt.limitSeconds.coerceAtLeast(0L) + 59L) / 60L} 分钟",
+            "今日已使用 " + ((prompt.usedSeconds.coerceAtLeast(0L) + 59L) / 60L) +
+                " 分钟 / 每日限额 " + ((prompt.limitSeconds.coerceAtLeast(0L) + 59L) / 60L) + " 分钟",
             style = MaterialTheme.typography.bodyLarge
         )
         Spacer(Modifier.height(16.dp))
@@ -188,8 +272,52 @@ private fun LimitReachedScreen(prompt: LimitPrompt, onReturnHome: () -> Unit) {
             stringResource(R.string.limit_page_body),
             style = MaterialTheme.typography.bodyMedium
         )
-        Spacer(Modifier.height(24.dp))
-        Button(onClick = onReturnHome) {
+        Spacer(Modifier.height(16.dp))
+        when {
+            availability == null -> Text("正在读取今日延长授权状态…", style = MaterialTheme.typography.bodySmall)
+            else -> {
+                Text(
+                    "今日已申请延长：" + availability!!.grantedCount + "/" +
+                        LimitRules.MAX_EXTENSIONS_PER_CYCLE + " 次；剩余 " +
+                        availability!!.remainingGrants + " 次",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (availability!!.remainingActiveSeconds > 0L) {
+                    Text(
+                        "当前剩余延长时间：" + availability!!.remainingActiveSeconds / 60L + " 分钟",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                if (availability!!.remainingGrants > 0) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            enabled = !extensionBusy,
+                            onClick = { grantExtension(LimitRules.EXTENSION_5_MINUTES_SECONDS) }
+                        ) { Text("延长 5 分钟") }
+                        OutlinedButton(
+                            enabled = !extensionBusy,
+                            onClick = { grantExtension(LimitRules.EXTENSION_10_MINUTES_SECONDS) }
+                        ) { Text("延长 10 分钟") }
+                    }
+                } else {
+                    Text("今日延长次数已用完。", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        if (extensionBusy) {
+            Text("正在保存延长授权…", style = MaterialTheme.typography.bodySmall)
+        }
+        extensionMessage?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall)
+        }
+        Spacer(Modifier.height(16.dp))
+        if (extensionGranted) {
+            Button(onClick = { returnToTargetApp() }) {
+                Text("返回应用继续使用")
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick = onReturnHome) {
             Text(stringResource(R.string.limit_page_return_home))
         }
     }
