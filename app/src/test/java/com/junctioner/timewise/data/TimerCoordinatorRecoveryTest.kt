@@ -428,13 +428,24 @@ class TimerCoordinatorRecoveryTest {
                     database.dailyStatisticDao().get(cycleId, "projection.package")
                 )
 
+                // Repeated two-second samples must move the projection forward
+                // without writing any part of it into the persistent statistic.
+                elapsedNow += 2_000L
+                wallNow += 2_000L
+                val repeated = coordinator.onForegroundState(
+                    ForegroundState("projection.package", "ACTIVITY_RESUMED", wallNow)
+                )
+                assertEquals(63L, repeated?.evaluation?.usedSeconds)
+                assertEquals(OverLimitStatus.LIMIT_REACHED, repeated?.evaluation?.status)
+                assertNull(database.dailyStatisticDao().get(cycleId, "projection.package"))
+
                 elapsedNow += 1_000L
                 wallNow += 1_000L
                 coordinator.onForegroundState(
                     ForegroundState(null, "NO_FOREGROUND_EVENT", wallNow)
                 )
                 val persisted = database.dailyStatisticDao().get(cycleId, "projection.package")
-                assertEquals(62L, persisted?.totalEffectiveSeconds)
+                assertEquals(64L, persisted?.totalEffectiveSeconds)
                 assertEquals(OverLimitStatus.LIMIT_REACHED, persisted?.overLimitStatus)
             } finally {
                 database.close()
