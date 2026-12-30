@@ -89,9 +89,7 @@ class LimitManager(
     suspend fun evaluateProjectedUsage(
         packageName: String,
         cycleId: String,
-        additionalSeconds: Long,
-        cycleStartMs: Long,
-        cycleEndMs: Long
+        additionalSeconds: Long
     ): LimitOutcome? {
         val app = managedAppDao.get(packageName) ?: return null
         if (app.managementStatus != ManagementStatus.ACTIVE || app.effectiveFromDate > cycleId) {
