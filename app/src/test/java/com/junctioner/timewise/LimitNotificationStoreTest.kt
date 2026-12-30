@@ -91,4 +91,13 @@ class LimitNotificationStoreTest {
         assertTrue(store.latestPending()?.packageName == "second.package")
     }
 
+    @Test
+    fun previousCyclePendingReminderIsNotRestored() {
+        store.savePending("2026-12-29", "old.package", "Old", 1900L, 1800L, 1000L)
+        store.savePending("2026-12-30", "today.package", "Today", 1900L, 1800L, 2000L)
+
+        assertTrue(store.latestPending("2026-12-30")?.packageName == "today.package")
+        assertTrue(store.latestPending("2026-12-31") == null)
+    }
+
 }
