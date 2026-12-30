@@ -111,10 +111,8 @@ class LimitManager(
         val usedBefore = existing?.totalEffectiveSeconds ?: 0L
         val appliedLimit = existing?.appliedLimitSeconds ?: activeLimitInTransaction(packageName)
         val projectedUsed = usedBefore + additionalSeconds.coerceAtLeast(0L)
-        // Do not project extension consumption here: a grant may be created while
-        // the current session is already active. Without a monotonic grant baseline,
-        // applying the entire session delta would incorrectly backdate consumption.
-        // M3-D will add an explicit grant-time projection baseline.
+        // Project extension consumption only from the monotonic grant baseline;
+        // this keeps the live result consistent with final session settlement.
         val authorizations = extraAuthorizationDao.listForCycleAndPackage(cycleId, packageName)
         val projectedAuthorizations = LimitRules.allocateSessionExtensionConsumption(
             authorizations = authorizations,
