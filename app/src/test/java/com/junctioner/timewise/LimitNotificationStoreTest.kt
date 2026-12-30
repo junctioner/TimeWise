@@ -59,4 +59,36 @@ class LimitNotificationStoreTest {
 
         assertTrue(store.shouldNotify("2026-12-30", "sample.package"))
     }
+    @Test
+    fun pendingReminderSurvivesStoreRecreationUntilAcknowledged() {
+        assertTrue(
+            store.savePending(
+                cycleId = "2026-12-30",
+                packageName = "sample.package",
+                appLabel = "Sample",
+                usedSeconds = 1900L,
+                limitSeconds = 1800L,
+                nowMs = 1000L
+            )
+        )
+
+        store = LimitNotificationStore(context)
+        val pending = store.latestPending()
+        assertTrue(pending != null)
+        assertTrue(pending?.packageName == "sample.package")
+        assertTrue(pending?.usedSeconds == 1900L)
+        assertTrue(store.clearPending("2026-12-30", "sample.package"))
+        assertTrue(store.latestPending() == null)
+    }
+
+    @Test
+    fun latestPendingReminderIsSelectedAndAcknowledgementIsIsolated() {
+        store.savePending("2026-12-30", "first.package", "First", 1800L, 1800L, 1000L)
+        store.savePending("2026-12-30", "second.package", "Second", 2000L, 1800L, 2000L)
+
+        assertTrue(store.latestPending()?.packageName == "second.package")
+        store.clearPending("2026-12-30", "first.package")
+        assertTrue(store.latestPending()?.packageName == "second.package")
+    }
+
 }
