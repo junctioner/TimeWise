@@ -280,21 +280,21 @@ class LimitManagerTest {
         )
         val activeClose = SessionClose(
             segment = ActiveSegment(pkg, cycle, 1L, 10_000L),
-            endWallMs = 61_000L,
-            endElapsedMs = 70_000L,
+            endWallMs = 151_000L,
+            endElapsedMs = 160_000L,
             reason = SessionEndReason.APP_SWITCH,
             status = SessionEndStatus.VALID,
-            elapsedSeconds = 60L,
+            elapsedSeconds = 150L,
             cycleStartMs = 0L,
             cycleEndMs = 86_400_000L
         )
         manager.transact {
             manager.applyValidUsageInTransaction(activeClose, currentBootCount = 7L)
         }
-        // The first 40 seconds fill the normal limit; the remaining 20 seconds
+        // The first 100 seconds fill the normal limit; the remaining 50 seconds
         // belong to the authorization because its old-boot baseline predates
         // this newly confirmed session.
-        assertEquals(20L, manager.evaluate(pkg, cycle)?.consumedExtensionSeconds)
+        assertEquals(50L, manager.evaluate(pkg, cycle)?.consumedExtensionSeconds)
     }
 
     @Test
