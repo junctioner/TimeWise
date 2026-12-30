@@ -307,7 +307,7 @@ class TimerCoordinatorRecoveryTest {
     }
 
     @Test
-    fun m2SessionCycleRolloverDoesNotApplyM3LimitRulesOrWriteLimitStatistics(): Unit {
+    fun cycleRolloverSettlesOldCycleLimitBeforeApplyingNextCycleRule(): Unit {
         runBlocking {
             val database = TimeWiseDatabase.build(context)
             try {
@@ -359,15 +359,83 @@ class TimerCoordinatorRecoveryTest {
                     .single()
                 assertEquals(SessionEndStatus.VALID, closed.endStatus)
                 assertEquals(60L, MonotonicBasis.decode(closed.monotonicBasis).elapsedSeconds)
-                // M2 daily usage is derived from VALID usage_sessions; M3 limit snapshots stay untouched.
-                assertNull(database.dailyStatisticDao().get(cycle1, "test.package"))
-                val unchangedRule = database.limitRuleDao().get("test.package")
-                assertEquals(120L, unchangedRule?.pendingLimitSeconds)
-                assertEquals(cycle2, unchangedRule?.pendingEffectiveDate)
-                assertEquals(60L, unchangedRule?.activeLimitSeconds)
+                // The old cycle is settled against its old 60-second rule before the
+                // next cycle's pending 120-second rule becomes active.
+                val statistic = database.dailyStatisticDao().get(cycle1, "test.package")
+                assertNotNull(statistic)
+                assertEquals(60L, statistic?.totalEffectiveSeconds)
+                assertEquals(60L, statistic?.appliedLimitSeconds)
+                assertEquals(OverLimitStatus.LIMIT_REACHED, statistic?.overLimitStatus)
+                val nextRule = database.limitRuleDao().get("test.package")
+                assertEquals(120L, nextRule?.activeLimitSeconds)
+                assertNull(nextRule?.pendingLimitSeconds)
+                assertNull(nextRule?.pendingEffectiveDate)
             } finally {
                 database.close()
             }
         }
     }
+    @Test
+    fun activeSessionProjectionReachesLimitWithoutPersistingOrWaitingForAppSwitch(): Unit {
+        runBlocking {
+            val database = TimeWiseDatabase.build(context)
+            try {
+                val zone = ZoneId.systemDefault()
+                val today = LocalDate.now()
+                var wallNow = today.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+                var elapsedNow = 20_000L
+                val cycleId = today.toString()
+                database.managedAppDao().upsert(
+                    ManagedAppEntity(
+                        packageName = "projection.package",
+                        appLabel = "Projection",
+                        addedAtMs = wallNow,
+                        effectiveFromDate = cycleId
+                    )
+                )
+                database.limitRuleDao().upsert(
+                    LimitRuleEntity(
+                        packageName = "projection.package",
+                        activeLimitSeconds = 60L,
+                        createdAtMs = wallNow,
+                        updatedAtMs = wallNow
+                    )
+                )
+                val clock = object : TimerClock {
+                    override fun elapsedRealtimeMs(): Long = elapsedNow
+                    override fun wallClockMs(): Long = wallNow
+                }
+                val coordinator = TimerCoordinator(database, clock)
+                coordinator.onForegroundState(
+                    ForegroundState("projection.package", "ACTIVITY_RESUMED", wallNow)
+                )
+
+                elapsedNow += 61_000L
+                wallNow += 61_000L
+                val outcome = coordinator.onForegroundState(
+                    ForegroundState("projection.package", "ACTIVITY_RESUMED", wallNow)
+                )
+
+                assertNotNull("active foreground usage must be evaluated before session close", outcome)
+                assertEquals(61L, outcome?.evaluation?.usedSeconds)
+                assertEquals(OverLimitStatus.LIMIT_REACHED, outcome?.evaluation?.status)
+                assertNull(
+                    "projection must not be persisted and counted again at session close",
+                    database.dailyStatisticDao().get(cycleId, "projection.package")
+                )
+
+                elapsedNow += 1_000L
+                wallNow += 1_000L
+                coordinator.onForegroundState(
+                    ForegroundState(null, "NO_FOREGROUND_EVENT", wallNow)
+                )
+                val persisted = database.dailyStatisticDao().get(cycleId, "projection.package")
+                assertEquals(62L, persisted?.totalEffectiveSeconds)
+                assertEquals(OverLimitStatus.LIMIT_REACHED, persisted?.overLimitStatus)
+            } finally {
+                database.close()
+            }
+        }
+    }
+
 }
