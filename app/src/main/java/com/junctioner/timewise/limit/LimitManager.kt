@@ -82,6 +82,36 @@ class LimitManager(
         return evaluation
     }
 
+    /**
+     * 只读评估当前活动会话：将未结算的单调时钟时长叠加到持久化统计基线上。
+     * 不写 daily_statistics 或授权记录；会话关闭时由 applyValidUsageInTransaction 正式结算。
+     */
+    suspend fun evaluateProjectedUsage(
+        packageName: String,
+        cycleId: String,
+        additionalSeconds: Long
+    ): LimitOutcome? {
+        val app = managedAppDao.get(packageName) ?: return null
+        if (app.managementStatus != ManagementStatus.ACTIVE || app.effectiveFromDate > cycleId) {
+            return null
+        }
+        val existing = dailyStatisticDao.get(cycleId, packageName)
+        val usedBefore = existing?.totalEffectiveSeconds ?: 0L
+        val appliedLimit = existing?.appliedLimitSeconds ?: activeLimitInTransaction(packageName)
+        val projectedUsed = usedBefore + additionalSeconds.coerceAtLeast(0L)
+        // Do not project extension consumption here: a grant may be created while
+        // the current session is already active. Without a monotonic grant baseline,
+        // applying the entire session delta would incorrectly backdate consumption.
+        // M3-D will add an explicit grant-time projection baseline.
+        val authorizations = extraAuthorizationDao.listForCycleAndPackage(cycleId, packageName)
+        val evaluation = LimitRules.evaluate(
+            usedSeconds = projectedUsed,
+            activeLimitSeconds = appliedLimit,
+            authorizations = authorizations
+        )
+        return LimitOutcome(cycleId, packageName, evaluation)
+    }
+
     /** 用户创建 5 分钟或 10 分钟延长授权，当前统计周期内立即可用（PRD 3.2、4）。 */
     suspend fun grantExtension(
         packageName: String,

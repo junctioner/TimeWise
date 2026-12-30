@@ -39,6 +39,18 @@ class ForegroundTimerEngine(
     val cycleId: String?
         get() = currentCycleId
 
+    /** 返回活动会话的实时单调时钟使用量；不改变状态机，也不持久化。 */
+    fun activeUsageSnapshot(): ActiveUsageSnapshot? {
+        val segment = active ?: return null
+        val nowElapsed = clock.elapsedRealtimeMs()
+        val elapsedSeconds = MonotonicBasis(
+            startElapsedMs = segment.startElapsedMs,
+            endElapsedMs = nowElapsed.coerceAtLeast(segment.startElapsedMs),
+            accumulatedSeconds = segment.accumulatedSeconds
+        ).elapsedSeconds ?: 0L
+        return ActiveUsageSnapshot(segment, elapsedSeconds)
+    }
+
     /**
      * 处理一次前台状态更新，返回需要落库的决策列表。
      * @param resetHour 每日重置小时（0..23，默认 0）
