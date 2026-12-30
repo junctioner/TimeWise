@@ -50,6 +50,18 @@ class LimitNotificationStore(context: Context) {
         nowMs: Long
     ): Boolean {
         val key = pendingKey(cycleId, packageName)
+        val existing = preferences.getString(key, null)
+        if (existing != null) {
+            try {
+                val previous = JSONObject(existing)
+                if (previous.optString("appLabel") == appLabel &&
+                    previous.optLong("usedSeconds", -1L) == usedSeconds.coerceAtLeast(0L) &&
+                    previous.optLong("limitSeconds", -1L) == limitSeconds.coerceAtLeast(0L)
+                ) return true
+            } catch (_: Exception) {
+                // Replace a malformed persisted reminder with a valid record.
+            }
+        }
         val record = JSONObject()
             .put("packageName", packageName)
             .put("appLabel", appLabel)
