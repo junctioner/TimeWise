@@ -24,7 +24,8 @@ class TimerCoordinator(
     private val clock: TimerClock = AndroidTimerClock,
     private val systemUiPolicy: SystemUiPackagePolicy = SystemUiPackagePolicy(),
     private val resetHourProvider: () -> Int = { TimeWiseSettingsFormat.DEFAULT_DAILY_RESET_HOUR },
-    private val resetMinuteProvider: () -> Int = { TimeWiseSettingsFormat.DEFAULT_DAILY_RESET_MINUTE }
+    private val resetMinuteProvider: () -> Int = { TimeWiseSettingsFormat.DEFAULT_DAILY_RESET_MINUTE },
+    private val bootCountProvider: () -> Long = { -1L }
 ) {
     private val eligibilitySnapshot = LinkedHashMap<String, String>()
     private val limitManager = LimitManager(
@@ -114,7 +115,8 @@ class TimerCoordinator(
             additionalSeconds = snapshot.elapsedSeconds,
             sessionStartElapsedMs = segment.startElapsedMs,
             sessionEndElapsedMs = snapshot.currentElapsedMs,
-            accumulatedSeconds = segment.accumulatedSeconds
+            accumulatedSeconds = segment.accumulatedSeconds,
+            currentBootCount = bootCountProvider()
         )
     }
 
@@ -185,7 +187,7 @@ class TimerCoordinator(
                     } else {
                         database.usageSessionDao().update(entity)
                     }
-                    limitManager.applyValidUsageInTransaction(close)
+                    limitManager.applyValidUsageInTransaction(close, bootCountProvider())
                     nextActiveSessionId = null
                 }
                 val cycleChanges = decisions.filterIsInstance<TimerDecision.CycleChanged>()
