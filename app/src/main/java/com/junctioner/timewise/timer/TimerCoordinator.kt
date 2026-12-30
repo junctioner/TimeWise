@@ -111,7 +111,10 @@ class TimerCoordinator(
         return limitManager.evaluateProjectedUsage(
             packageName = segment.packageName,
             cycleId = segment.cycleId,
-            additionalSeconds = snapshot.elapsedSeconds
+            additionalSeconds = snapshot.elapsedSeconds,
+            sessionStartElapsedMs = segment.startElapsedMs,
+            sessionEndElapsedMs = snapshot.currentElapsedMs,
+            accumulatedSeconds = segment.accumulatedSeconds
         )
     }
 
