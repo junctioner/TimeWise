@@ -1,5 +1,6 @@
 package com.junctioner.timewise.data
 
+import android.os.SystemClock
 import androidx.room.withTransaction
 import com.junctioner.timewise.limit.LimitManager
 import com.junctioner.timewise.limit.LimitRules
@@ -40,29 +41,59 @@ object ManagedAppLimitRepository {
         durationSeconds: Long,
         cycleId: String,
         nowMs: Long,
-        grantElapsedRealtimeMs: Long,
-        grantBootCount: Long,
-        effectiveUsedSeconds: Long
+        grantBootCount: Long
     ): ExtraAuthorizationEntity {
         require(CycleKeys.boundaryOf(nowMs).cycleId == cycleId) {
             "extension authorization cannot be granted outside the current cycle"
         }
-        val manager = LimitManager(
-            managedAppDao = database.managedAppDao(),
-            limitRuleDao = database.limitRuleDao(),
-            extraAuthorizationDao = database.extraAuthorizationDao(),
-            dailyStatisticDao = database.dailyStatisticDao(),
-            runInTransaction = { block -> database.withTransaction { block() } }
-        )
-        return manager.grantExtension(
-            packageName = packageName,
-            durationSeconds = durationSeconds,
-            cycleId = cycleId,
-            nowMs = nowMs,
-            grantElapsedRealtimeMs = grantElapsedRealtimeMs,
-            grantBootCount = grantBootCount,
-            effectiveUsedSeconds = effectiveUsedSeconds
-        )
+        return database.withTransaction {
+            // The UI's notification extras are display data, not an authorization
+            // source. Recalculate usage from persisted closed sessions plus the
+            // currently active monotonic session while holding the same DB transaction.
+            val grantElapsedRealtimeMs = SystemClock.elapsedRealtime()
+            val statistic = database.dailyStatisticDao().get(cycleId, packageName)
+            val closedUsageSeconds = statistic?.totalEffectiveSeconds ?: 0L
+            val activeSession = database.usageSessionDao().getActive()
+            val activeUsageSeconds = if (
+                activeSession != null &&
+                activeSession.packageName == packageName &&
+                activeSession.cycleId == cycleId
+            ) {
+                val basis = MonotonicBasis.decode(activeSession.monotonicBasis)
+                require(grantElapsedRealtimeMs >= basis.startElapsedMs) {
+                    "active session monotonic clock is inconsistent; cannot grant extension safely"
+                }
+                val liveSeconds = (grantElapsedRealtimeMs - basis.startElapsedMs) / 1_000L
+                if (Long.MAX_VALUE - basis.accumulatedSeconds < liveSeconds) {
+                    Long.MAX_VALUE
+                } else {
+                    basis.accumulatedSeconds + liveSeconds
+                }
+            } else {
+                0L
+            }
+            val effectiveUsedSeconds = if (Long.MAX_VALUE - closedUsageSeconds < activeUsageSeconds) {
+                Long.MAX_VALUE
+            } else {
+                closedUsageSeconds + activeUsageSeconds
+            }
+            val manager = LimitManager(
+                managedAppDao = database.managedAppDao(),
+                limitRuleDao = database.limitRuleDao(),
+                extraAuthorizationDao = database.extraAuthorizationDao(),
+                dailyStatisticDao = database.dailyStatisticDao(),
+                runInTransaction = { block -> database.withTransaction { block() } }
+            )
+            manager.grantExtension(
+                packageName = packageName,
+                durationSeconds = durationSeconds,
+                cycleId = cycleId,
+                nowMs = nowMs,
+                grantElapsedRealtimeMs = grantElapsedRealtimeMs,
+                grantBootCount = grantBootCount,
+                effectiveUsedSeconds = effectiveUsedSeconds
+            )
+        }
     }
 
     suspend fun ensureDefaultRulesForActiveApps(
