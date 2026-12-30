@@ -5,6 +5,7 @@ import android.os.SystemClock
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
 import androidx.room.TypeConverters
 import androidx.sqlite.db.SupportSQLiteDatabase
 
@@ -20,7 +21,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ExtraAuthorizationEntity::class,
         DailyStatisticEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 @TypeConverters(TimeWiseConverters::class)
@@ -48,6 +49,25 @@ abstract class TimeWiseDatabase : RoomDatabase() {
         private const val ACTIVE_SESSION_INDEX =
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_sessions_single_active " +
                 "ON usage_sessions((session_end_ms IS NULL)) WHERE session_end_ms IS NULL"
+
+        /**
+         * Add the same-process monotonic grant baseline without discarding local history.
+         * Existing ACTIVE authorizations are rebased to migration time: pre-upgrade
+         * session intervals cannot be proven against a monotonic grant timestamp.
+         */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE extra_authorizations ADD COLUMN granted_elapsed_realtime_ms " +
+                        "INTEGER NOT NULL DEFAULT -1"
+                )
+                db.execSQL(
+                    "UPDATE extra_authorizations SET granted_elapsed_realtime_ms = ? " +
+                        "WHERE authorization_status = 'ACTIVE'",
+                    arrayOf(SystemClock.elapsedRealtime())
+                )
+            }
+        }
 
         private val SCHEMA_CALLBACK = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
@@ -111,6 +131,7 @@ abstract class TimeWiseDatabase : RoomDatabase() {
 
         fun build(context: Context): TimeWiseDatabase =
             Room.databaseBuilder(context.applicationContext, TimeWiseDatabase::class.java, DATABASE_NAME)
+                .addMigrations(MIGRATION_1_2)
                 .addCallback(SCHEMA_CALLBACK)
                 .build()
     }
