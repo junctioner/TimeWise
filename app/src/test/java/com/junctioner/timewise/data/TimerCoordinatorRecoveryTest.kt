@@ -289,6 +289,10 @@ class TimerCoordinatorRecoveryTest {
                 assertEquals(SessionEndStatus.INVALID, invalid.endStatus)
                 assertEquals(4L, MonotonicBasis.decode(invalid.monotonicBasis).elapsedSeconds)
                 assertNull(database.usageSessionDao().getActive())
+                assertNull(
+                    "INVALID sampling gaps must never contribute to daily limit statistics",
+                    database.dailyStatisticDao().get(cycleId, "test.package")
+                )
 
                 // Stale replayed events must not reopen the old session; only a
                 // fresh foreground confirmation may start a new one.
