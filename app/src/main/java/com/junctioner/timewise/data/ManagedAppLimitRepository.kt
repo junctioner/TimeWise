@@ -47,36 +47,15 @@ object ManagedAppLimitRepository {
             "extension authorization cannot be granted outside the current cycle"
         }
         return database.withTransaction {
-            // The UI's notification extras are display data, not an authorization
-            // source. Recalculate usage from persisted closed sessions plus the
-            // currently active monotonic session while holding the same DB transaction.
+            // The notification extras are display-only. Grant eligibility is based
+            // exclusively on usage already settled into daily_statistics. An open
+            // session is deliberately excluded: after a process/service interruption
+            // its elapsedRealtime interval may include unobserved downtime. If the
+            // target session has not yet been closed by the next monitor sample, the
+            // request fails safely and the user can retry after settlement.
             val grantElapsedRealtimeMs = SystemClock.elapsedRealtime()
             val statistic = database.dailyStatisticDao().get(cycleId, packageName)
-            val closedUsageSeconds = statistic?.totalEffectiveSeconds ?: 0L
-            val activeSession = database.usageSessionDao().getActive()
-            val activeUsageSeconds = if (
-                activeSession != null &&
-                activeSession.packageName == packageName &&
-                activeSession.cycleId == cycleId
-            ) {
-                val basis = MonotonicBasis.decode(activeSession.monotonicBasis)
-                require(grantElapsedRealtimeMs >= basis.startElapsedMs) {
-                    "active session monotonic clock is inconsistent; cannot grant extension safely"
-                }
-                val liveSeconds = (grantElapsedRealtimeMs - basis.startElapsedMs) / 1_000L
-                if (Long.MAX_VALUE - basis.accumulatedSeconds < liveSeconds) {
-                    Long.MAX_VALUE
-                } else {
-                    basis.accumulatedSeconds + liveSeconds
-                }
-            } else {
-                0L
-            }
-            val effectiveUsedSeconds = if (Long.MAX_VALUE - closedUsageSeconds < activeUsageSeconds) {
-                Long.MAX_VALUE
-            } else {
-                closedUsageSeconds + activeUsageSeconds
-            }
+            val effectiveUsedSeconds = statistic?.totalEffectiveSeconds ?: 0L
             val manager = LimitManager(
                 managedAppDao = database.managedAppDao(),
                 limitRuleDao = database.limitRuleDao(),
