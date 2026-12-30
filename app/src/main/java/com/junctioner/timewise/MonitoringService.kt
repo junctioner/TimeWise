@@ -8,20 +8,22 @@ import android.app.Service
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
-import com.junctioner.timewise.data.OverLimitStatus
 import com.junctioner.timewise.data.SessionEndReason
-import com.junctioner.timewise.limit.LimitOutcome
 import com.junctioner.timewise.data.TimeWiseDatabase
 import com.junctioner.timewise.timer.TimerCoordinator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 
 /**
  * M2 本地监控前台服务：周期性采集 M1 已验证的 UsageEvents 前台识别结果，
@@ -37,57 +39,115 @@ class MonitoringService : Service() {
     private val coordinator by lazy { TimerCoordinator(database) }
     private val probe by lazy { UsageStatsProbe(this) }
     private var permissionLost = false
-    private var notifiedCycleId: String? = null
-    private val notifiedPackages = mutableSetOf<String>()
+    private var lastSuccessfulSampleElapsedMs: Long? = null
+    private var lastSuccessfulSampleWallMs: Long? = null
 
     override fun onCreate() {
         super.onCreate()
+        if (!MonitorEnabledStore.isEnabled(this)) {
+            stopSelf()
+            return
+        }
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
-        scope.launch {
+        MonitorHealthStore.markServiceStarted(this)
+        // UNDISPATCHED guarantees the coroutine enters its try/finally before
+        // onCreate returns, so cancellation always reaches the asynchronous cleanup.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var startupFailed = false
             try {
                 coordinator.restore()
                 while (isActive) {
                     try {
                         sampleOnce()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (t: Throwable) {
                         Log.e(TAG, "sampleOnce failed", t)
+                        MonitorHealthStore.markSampleFailure(this@MonitoringService, t)
                         // 单次采样失败不得逃逸到线程顶层，下一轮继续；无法确认区间不计入。
                     }
                     delay(SAMPLE_INTERVAL_MILLIS)
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (t: Throwable) {
-                Log.e(TAG, "monitor loop stopped", t)
-                // 子线程未捕获异常会杀进程，此处兜底。
+                startupFailed = true
+                Log.e(TAG, "monitor startup failed; stopping foreground service", t)
+            } finally {
+                // Service callbacks run on the main thread. Do not block on a
+                // potentially slow UsageEvents query or Room transaction there.
+                // The monitor job owns coordinator/DB cleanup after its last sample.
+                withContext(NonCancellable + Dispatchers.IO) {
+                    try {
+                        MonitorHealthStore.markServiceStopped(this@MonitoringService)
+                        coordinator.onMonitorInterrupted(SessionEndReason.MONITOR_DISABLED)
+                    } catch (_: Throwable) {
+                        // If compensation fails, restore() closes the persisted active row on restart.
+                    }
+                    try {
+                        database.close()
+                    } catch (_: Throwable) {
+                        Unit
+                    }
+                }
+                // A fatal restore/startup error must not leave an idle foreground
+                // notification suggesting that monitoring is still active.
+                if (startupFailed) {
+                    withContext(NonCancellable + Dispatchers.Main.immediate) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
+                }
             }
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!MonitorEnabledStore.isEnabled(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return START_STICKY
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        // Cancellation is asynchronous. The monitor coroutine's NonCancellable
+        // finally block serializes shutdown settlement after any in-flight sample,
+        // then closes Room without blocking the service main thread.
         scope.cancel()
-        runBlocking(Dispatchers.IO) {
-            try {
-                coordinator.onMonitorInterrupted(SessionEndReason.MONITOR_DISABLED)
-            } catch (_: Throwable) {
-                // 服务销毁时的补偿写入失败不应导致崩溃；进程重启由 restore() 兜底。
-            }
-            try {
-                database.close()
-            } catch (_: Throwable) {
-                Unit
-            }
-        }
         super.onDestroy()
     }
 
     private suspend fun sampleOnce() {
         val result = probe.readForeground()
         val now = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val lastElapsed = lastSuccessfulSampleElapsedMs
+        // A vendor freezer can suspend this process without restarting it, so
+        // restore() never runs. Invalidate the active session at the last
+        // confirmed sample and drop replayed events before requiring a fresh
+        // foreground confirmation (PRD 6.3).
+        if (lastElapsed != null && nowElapsed - lastElapsed > SAMPLING_STALL_THRESHOLD_MILLIS) {
+            val confirmedWall = lastSuccessfulSampleWallMs ?: (now - (nowElapsed - lastElapsed))
+            coordinator.onSamplingGap(
+                reason = SessionEndReason.MONITOR_UNAVAILABLE,
+                lastConfirmedWallMs = confirmedWall,
+                lastConfirmedElapsedMs = lastElapsed
+            )
+            probe.resetAfterGap(now)
+            lastSuccessfulSampleElapsedMs = null
+            lastSuccessfulSampleWallMs = null
+            MonitorHealthStore.markSampleFailure(
+                this, IllegalStateException("sampling stalled for ${nowElapsed - lastElapsed}ms")
+            )
+            Log.w(TAG, "sampling gap ${nowElapsed - lastElapsed}ms: invalidated active session, dropped stale events")
+            return
+        }
         if (result.status == "未授权使用情况访问") {
+            MonitorHealthStore.markUnavailable(this, result.status)
             if (!permissionLost) {
                 permissionLost = true
                 coordinator.onMonitorInterrupted(SessionEndReason.MONITOR_UNAVAILABLE)
@@ -97,49 +157,20 @@ class MonitoringService : Service() {
         val wasLost = permissionLost
         permissionLost = false
 
-        // 权限恢复或事件时间戳过旧时，不得把历史时刻当作当前前台确认：
-        // 本轮先关闭计时，下一轮以新近事件重新确认后才开始计时（PRD 2.2 / 6.3）。
-        val state = if (wasLost || result.eventTimeMillis <= 0L ||
-            now - result.eventTimeMillis > STALE_EVENT_TOLERANCE_MILLIS
-        ) {
-            ForegroundState(null, "NO_FOREGROUND_EVENT", now)
-        } else {
-            ForegroundState(result.packageName, result.eventType, result.eventTimeMillis)
-        }
-        val outcome = coordinator.onForegroundState(state)
-        checkLimitReached(outcome)
-    }
-
-    /** 达到每日限额且无可用延长时，每周期每应用提醒一次（PRD 3.1 普通限制）。 */
-    private fun checkLimitReached(outcome: LimitOutcome?) {
-        if (outcome == null || outcome.evaluation.status != OverLimitStatus.LIMIT_REACHED) return
-        val cycleId = outcome.cycleId
-        if (cycleId != notifiedCycleId) {
-            notifiedCycleId = cycleId
-            notifiedPackages.clear()
-        }
-        if (notifiedPackages.add(outcome.packageName)) {
-            notifyLimitReached()
-        }
-    }
-
-    private fun notifyLimitReached() {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            this, 1, intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        // UsageEvents timestamps describe transitions, not state expiry. Confirm
+        // every retained foreground package at the current sample time so a
+        // long-lived app stays active and daily cycle boundaries are not delayed.
+        val state = ForegroundStatePolicy.resolve(
+            packageName = result.packageName,
+            eventType = result.eventType,
+            eventTimeMillis = result.eventTimeMillis,
+            nowMillis = now,
+            permissionWasLost = wasLost
         )
-        val notification = Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
-            .setContentTitle(getString(R.string.limit_reached_notification_title))
-            .setContentText(getString(R.string.limit_reached_notification_text))
-            .setContentIntent(pendingIntent)
-            .setAutoCancel(true)
-            .build()
-        getSystemService(NotificationManager::class.java)
-            .notify(LIMIT_REACHED_NOTIFICATION_ID, notification)
+        coordinator.onForegroundState(state)
+        lastSuccessfulSampleElapsedMs = SystemClock.elapsedRealtime()
+        lastSuccessfulSampleWallMs = System.currentTimeMillis()
+        MonitorHealthStore.markSampleSuccess(this, result.packageName, result.eventType)
     }
 
     private fun createNotificationChannel() {
@@ -176,8 +207,8 @@ class MonitoringService : Service() {
         const val TAG = "TimeWiseMonitor"
         const val CHANNEL_ID = "timewise_monitor"
         const val NOTIFICATION_ID = 1001
-        const val LIMIT_REACHED_NOTIFICATION_ID = 1002
         const val SAMPLE_INTERVAL_MILLIS = 2_000L
-        const val STALE_EVENT_TOLERANCE_MILLIS = 120_000L
+        /** Four missed sample cycles; safely above transient scheduler jitter. */
+        const val SAMPLING_STALL_THRESHOLD_MILLIS = 8_000L
     }
 }

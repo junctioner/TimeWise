@@ -1,5 +1,6 @@
 package com.junctioner.timewise.data
 
+import com.junctioner.timewise.UsageEventClockPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -34,6 +35,25 @@ class DataFormatContractTest {
             MonotonicBasis.decode("{\"startElapsedMs\":99999999999999999999,\"endElapsedMs\":null,\"accumulatedSeconds\":0}")
         }
         assertThrows(IllegalArgumentException::class.java) { MonotonicBasis(100L, endElapsedMs = 99L) }
+    }
+
+    @Test
+    fun usageEventClockPolicyResetsCursorOnlyWhenWallClockMovesBackwards() {
+        assertEquals(true, UsageEventClockPolicy.shouldResetCursor(2_000L, 1_000L))
+        assertEquals(false, UsageEventClockPolicy.shouldResetCursor(1_000L, 2_000L))
+        assertEquals(false, UsageEventClockPolicy.shouldResetCursor(1_000L, 1_000L))
+        assertEquals(false, UsageEventClockPolicy.shouldResetCursor(0L, 1_000L))
+    }
+
+    @Test
+    fun invalidRecoveredSessionDoesNotCountProcessDowntime() {
+        val previousStart = 10_000L
+        val invalidBasis = MonotonicBasis(
+            startElapsedMs = previousStart,
+            endElapsedMs = previousStart,
+            accumulatedSeconds = 37L
+        )
+        assertEquals(37L, invalidBasis.elapsedSeconds)
     }
 
     @Test

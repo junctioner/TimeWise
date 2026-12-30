@@ -1,5 +1,6 @@
 package com.junctioner.timewise.timer
 
+import com.junctioner.timewise.ForegroundBoundaryPolicy
 import com.junctioner.timewise.ForegroundEventReducer
 import com.junctioner.timewise.ForegroundState
 import com.junctioner.timewise.SystemUiPackagePolicy
@@ -7,6 +8,8 @@ import com.junctioner.timewise.data.CycleKeys
 import com.junctioner.timewise.data.MonotonicBasis
 import com.junctioner.timewise.data.SessionEndReason
 import com.junctioner.timewise.data.SessionEndStatus
+import java.time.ZoneId
+import kotlin.math.abs
 
 /**
  * M2 有效前台计时状态机（PRD 2.2、2.3、6.3）。
@@ -28,6 +31,9 @@ class ForegroundTimerEngine(
 ) {
     private var active: ActiveSegment? = null
     private var currentCycleId: String? = null
+    private var lastSampleWallMs: Long? = null
+    private var lastSampleElapsedMs: Long? = null
+    private var lastSampleZoneId: String? = null
 
     /** 当前已确认的统计周期标识；尚未收到状态时为 null。 */
     val cycleId: String?
@@ -49,6 +55,42 @@ class ForegroundTimerEngine(
         val wallMs = state.eventTimeMillis.takeIf { it > 0L } ?: sampleWallMs
         val elapsedMs = alignedElapsedMs(wallMs, sampleWallMs, sampleElapsedMs)
         val boundary = CycleKeys.boundaryOf(wallMs, resetHour, resetMinute)
+        val zoneId = ZoneId.systemDefault().id
+        val previousWall = lastSampleWallMs
+        val previousElapsed = lastSampleElapsedMs
+        val clockBasisChanged = previousWall != null && previousElapsed != null && (
+            zoneId != lastSampleZoneId ||
+                sampleElapsedMs < previousElapsed ||
+                sampleWallMs < previousWall ||
+                abs((sampleWallMs - previousWall) - (sampleElapsedMs - previousElapsed)) >
+                    CLOCK_CHANGE_TOLERANCE_MILLIS
+            )
+
+        // Wall-clock/time-zone changes make the mapping from elapsed time to a
+        // calendar cycle ambiguous. Close only through the last confirmed sample
+        // (not through the uncertain interval), preserve that monotonic duration,
+        // then let this sample establish a fresh session under the current cycle.
+        if (clockBasisChanged) {
+            val confirmedWall = previousWall ?: sampleWallMs
+            val confirmedElapsed = previousElapsed ?: sampleElapsedMs
+            active?.let {
+                decisions += TimerDecision.CloseSession(
+                    closeSegment(
+                        segment = it,
+                        endWallMs = maxOf(it.startWallMs, confirmedWall),
+                        endElapsedMs = maxOf(it.startElapsedMs, confirmedElapsed),
+                        reason = SessionEndReason.UNKNOWN,
+                        status = SessionEndStatus.VALID,
+                        resetHour = resetHour,
+                        resetMinute = resetMinute
+                    )
+                )
+            }
+            active = null
+        }
+        lastSampleWallMs = sampleWallMs
+        lastSampleElapsedMs = sampleElapsedMs
+        lastSampleZoneId = zoneId
 
         val previousCycle = currentCycleId
         if (previousCycle != null && previousCycle != boundary.cycleId) {
@@ -58,7 +100,7 @@ class ForegroundTimerEngine(
                     closeSegment(
                         segment = it,
                         endWallMs = boundary.cycleStartMs,
-                        endElapsedMs = alignedElapsedMs(boundary.cycleStartMs, sampleWallMs, sampleElapsedMs),
+                        endElapsedMs = alignedBoundaryElapsedMs(boundary.cycleStartMs, sampleWallMs, sampleElapsedMs),
                         reason = SessionEndReason.CYCLE_BOUNDARY,
                         status = SessionEndStatus.VALID,
                         resetHour = resetHour,
@@ -138,11 +180,16 @@ class ForegroundTimerEngine(
 
     /**
      * 监控中断时关闭当前会话为 INVALID，不计入不可确认区间（PRD 2.2 / 6.3）。
+     *
+     * 正常中断（权限撤销、服务停止）以当前时刻结算；进程冻结等采样停滞场景必须
+     * 传入最后一次已确认采样时刻，避免把停滞区间写进周期与单调时长基准。
      */
     fun interrupt(
         reason: SessionEndReason,
         resetHour: Int = 0,
-        resetMinute: Int = 0
+        resetMinute: Int = 0,
+        confirmedWallMs: Long? = null,
+        confirmedElapsedMs: Long? = null
     ): List<TimerDecision> {
         val segment = active ?: return emptyList()
         active = null
@@ -150,8 +197,8 @@ class ForegroundTimerEngine(
             TimerDecision.CloseSession(
                 closeSegment(
                     segment = segment,
-                    endWallMs = clock.wallClockMs(),
-                    endElapsedMs = clock.elapsedRealtimeMs(),
+                    endWallMs = confirmedWallMs ?: clock.wallClockMs(),
+                    endElapsedMs = confirmedElapsedMs ?: clock.elapsedRealtimeMs(),
                     reason = reason,
                     status = SessionEndStatus.INVALID,
                     resetHour = resetHour,
@@ -165,6 +212,9 @@ class ForegroundTimerEngine(
     fun reset() {
         active = null
         currentCycleId = null
+        lastSampleWallMs = null
+        lastSampleElapsedMs = null
+        lastSampleZoneId = null
     }
 
     /**
@@ -181,6 +231,20 @@ class ForegroundTimerEngine(
         return (sampleElapsedMs - lag).coerceAtLeast(0L)
     }
 
+    /**
+     * A cycle boundary is an exact wall-clock instant, not a possibly stale UsageEvent.
+     * Do not cap this lag: if sampling resumes several minutes after midnight, the
+     * previous cycle must end at midnight rather than at the two-minute cutoff.
+     */
+    private fun alignedBoundaryElapsedMs(
+        boundaryWallMs: Long,
+        sampleWallMs: Long,
+        sampleElapsedMs: Long
+    ): Long {
+        val lag = (sampleWallMs - boundaryWallMs).coerceAtLeast(0L)
+        return (sampleElapsedMs - lag).coerceAtLeast(0L)
+    }
+
     private fun closeSegment(
         segment: ActiveSegment,
         endWallMs: Long,
@@ -190,6 +254,7 @@ class ForegroundTimerEngine(
         resetHour: Int,
         resetMinute: Int
     ): SessionClose {
+        val safeEndWall = maxOf(segment.startWallMs, endWallMs)
         val safeEndElapsed = maxOf(segment.startElapsedMs, endElapsedMs)
         val elapsedSeconds = MonotonicBasis(
             startElapsedMs = segment.startElapsedMs,
@@ -199,7 +264,7 @@ class ForegroundTimerEngine(
         val boundary = CycleKeys.boundaryOf(segment.startWallMs, resetHour, resetMinute)
         return SessionClose(
             segment = segment,
-            endWallMs = endWallMs,
+            endWallMs = safeEndWall,
             endElapsedMs = safeEndElapsed,
             reason = reason,
             status = status,
@@ -212,6 +277,8 @@ class ForegroundTimerEngine(
     private companion object {
         /** 超过该滞后量的事件由服务层按状态不明处理，不参与时长对齐。 */
         const val MAX_EVENT_LAG_MILLIS = 120_000L
+        /** Ignore tiny wall/elapsed drift; larger divergence indicates a clock adjustment. */
+        const val CLOCK_CHANGE_TOLERANCE_MILLIS = 5_000L
     }
 
     private fun reasonFor(state: ForegroundState): SessionEndReason = when (state.eventType) {
@@ -221,6 +288,8 @@ class ForegroundTimerEngine(
         "KEYGUARD_HIDDEN" -> SessionEndReason.LOCKED
         "ACTIVITY_PAUSED",
         "MOVE_TO_BACKGROUND" -> SessionEndReason.BACKGROUND
+        ForegroundBoundaryPolicy.SELF_FOREGROUND_EVENT,
+        ForegroundBoundaryPolicy.RESTART_CONFIRMED_EVENT -> SessionEndReason.APP_SWITCH
         ForegroundEventReducer.AMBIGUOUS_MULTI_WINDOW,
         "NO_FOREGROUND_EVENT" -> SessionEndReason.UNKNOWN
         else -> if (systemUiPolicy.isSystemUi(state.packageName)) {

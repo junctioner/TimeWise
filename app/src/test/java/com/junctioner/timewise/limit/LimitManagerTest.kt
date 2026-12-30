@@ -29,6 +29,8 @@ class LimitManagerTest {
         override suspend fun get(packageName: String): ManagedAppEntity? = items[packageName]
         override suspend fun listActive(): List<ManagedAppEntity> =
             items.values.filter { it.managementStatus == ManagementStatus.ACTIVE }
+        override suspend fun listAll(): List<ManagedAppEntity> =
+            items.values.sortedBy { it.appLabel.lowercase() }
         override suspend fun upsert(entity: ManagedAppEntity) { items[entity.packageName] = entity }
     }
 

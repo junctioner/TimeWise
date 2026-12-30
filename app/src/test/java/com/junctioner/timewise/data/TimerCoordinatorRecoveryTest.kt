@@ -1,0 +1,373 @@
+package com.junctioner.timewise.data
+
+import android.content.Context
+import androidx.room.withTransaction
+import com.junctioner.timewise.ForegroundState
+import com.junctioner.timewise.timer.TimerClock
+import com.junctioner.timewise.timer.TimerCoordinator
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+
+@RunWith(RobolectricTestRunner::class)
+class TimerCoordinatorRecoveryTest {
+
+    private val context: Context = RuntimeEnvironment.getApplication()
+
+    @Before
+    fun cleanDatabaseBefore() {
+        context.deleteDatabase(TimeWiseDatabase.DATABASE_NAME)
+    }
+
+    @After
+    fun cleanDatabaseAfter() {
+        context.deleteDatabase(TimeWiseDatabase.DATABASE_NAME)
+    }
+
+    @Test
+    fun failedSessionInsertRestoresEngineBeforeRetryingSameForegroundState(): Unit {
+        runBlocking {
+            val database = TimeWiseDatabase.build(context)
+            try {
+                val wallNow = LocalDate.now().atTime(12, 0)
+                    .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                val cycleId = LocalDate.now().toString()
+                database.managedAppDao().upsert(
+                    ManagedAppEntity(
+                        packageName = "test.package",
+                        appLabel = "Test",
+                        addedAtMs = wallNow,
+                        effectiveFromDate = cycleId
+                    )
+                )
+
+                val clock = object : TimerClock {
+                    override fun elapsedRealtimeMs(): Long = 50_000L
+                    override fun wallClockMs(): Long = wallNow
+                }
+                val coordinator = TimerCoordinator(database, clock)
+                val state = ForegroundState("test.package", "ACTIVITY_RESUMED", wallNow)
+
+                database.openHelper.writableDatabase.execSQL(
+                    "CREATE TRIGGER fail_usage_session_insert BEFORE INSERT ON usage_sessions " +
+                        "BEGIN SELECT RAISE(ABORT, 'injected persistence failure'); END"
+                )
+                val failure = runCatching { coordinator.onForegroundState(state) }.exceptionOrNull()
+                assertNotNull("the injected write failure must escape the transaction", failure)
+                assertNull(database.usageSessionDao().getActive())
+
+                database.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_usage_session_insert")
+
+                coordinator.onForegroundState(state)
+                val active = database.usageSessionDao().getActive()
+                assertNotNull("the same foreground state must be retried after recovery", active)
+                assertEquals("test.package", active?.packageName)
+                assertEquals(1, database.usageSessionDao()
+                    .listForCycleAndPackage(cycleId, "test.package")
+                    .count { it.sessionEndMs == null })
+            } finally {
+                database.close()
+            }
+        }
+    }
+
+    @Test
+    fun restoreInvalidatesSingleLegacyActiveSessionAndPreservesOnlyKnownAccumulatedTime(): Unit {
+        runBlocking {
+            val database = TimeWiseDatabase.build(context)
+            try {
+                val now = LocalDate.now()
+                val cycleId = now.toString()
+                var wallNow = now.atTime(12, 0).atZone(ZoneId.systemDefault())
+                    .toInstant().toEpochMilli()
+                var elapsedNow = 90_000L
+                val clock = object : TimerClock {
+                    override fun elapsedRealtimeMs(): Long = elapsedNow
+                    override fun wallClockMs(): Long = wallNow
+                }
+                listOf("valid.package", "broken.package").forEach { packageName ->
+                    database.managedAppDao().upsert(
+                        ManagedAppEntity(
+                            packageName = packageName,
+                            appLabel = packageName,
+                            addedAtMs = wallNow,
+                            effectiveFromDate = cycleId
+                        )
+                    )
+                }
+
+                database.usageSessionDao().insert(
+                    UsageSessionEntity(
+                        packageName = "valid.package",
+                        cycleId = cycleId,
+                        // Simulate the clock being rolled back while the process was stopped.
+                        sessionStartMs = wallNow + 60_000L,
+                        monotonicBasis = MonotonicBasis(
+                            startElapsedMs = 10_000L,
+                            accumulatedSeconds = 37L
+                        ).encode()
+                    )
+                )
+                val coordinator = TimerCoordinator(database, clock)
+                coordinator.restore()
+
+                val restoredValid = database.usageSessionDao()
+                    .listForCycleAndPackage(cycleId, "valid.package").single()
+                assertEquals(restoredValid.sessionStartMs, restoredValid.sessionEndMs)
+                assertEquals(SessionEndReason.PROCESS_RESTART, restoredValid.endReason)
+                assertEquals(SessionEndStatus.INVALID, restoredValid.endStatus)
+                val validBasis = MonotonicBasis.decode(restoredValid.monotonicBasis)
+                assertEquals(37L, validBasis.elapsedSeconds)
+                assertEquals(10_000L, validBasis.endElapsedMs)
+                assertNull(database.usageSessionDao().getActive())
+
+                // A single malformed legacy row bypasses duplicate-row DB-open
+                // cleanup, so TimerCoordinator.restore must safely invalidate it.
+                wallNow += 1_000L
+                elapsedNow += 1_000L
+                database.usageSessionDao().insert(
+                    UsageSessionEntity(
+                        packageName = "broken.package",
+                        cycleId = cycleId,
+                        sessionStartMs = wallNow + 30_000L,
+                        monotonicBasis = "{malformed"
+                    )
+                )
+                coordinator.restore()
+
+                val restoredBroken = database.usageSessionDao()
+                    .listForCycleAndPackage(cycleId, "broken.package").single()
+                assertEquals(restoredBroken.sessionStartMs, restoredBroken.sessionEndMs)
+                assertEquals(SessionEndReason.PROCESS_RESTART, restoredBroken.endReason)
+                assertEquals(SessionEndStatus.INVALID, restoredBroken.endStatus)
+                assertEquals(0L, MonotonicBasis.decode(restoredBroken.monotonicBasis).elapsedSeconds)
+                assertNull(database.usageSessionDao().getActive())
+
+                // Move the test clock to the recovered audit boundary. Recovery
+                // never resumes the old row implicitly; only a fresh foreground
+                // confirmation may create a new active row.
+                wallNow = restoredBroken.sessionEndMs!!
+                coordinator.onForegroundState(
+                    ForegroundState("broken.package", "ACTIVITY_RESUMED", wallNow)
+                )
+                val newActive = database.usageSessionDao().getActive()
+                assertNotNull(newActive)
+                assertEquals("broken.package", newActive?.packageName)
+                assertEquals(wallNow, newActive?.sessionStartMs)
+                assertEquals(elapsedNow, MonotonicBasis.decode(newActive!!.monotonicBasis).startElapsedMs)
+            } finally {
+                database.close()
+            }
+        }
+    }
+
+    @Test
+    fun wallClockRollbackPersistsOnlyTheLastConfirmedSessionTimeAndReopensInCurrentCycle(): Unit {
+        runBlocking {
+            val database = TimeWiseDatabase.build(context)
+            try {
+                val zone = ZoneId.systemDefault()
+                val nextDay = LocalDate.now().plusDays(1)
+                val previousCycle = nextDay.minusDays(1).toString()
+                val currentCycle = nextDay.toString()
+                val startWall = nextDay.atTime(0, 1).atZone(zone).toInstant().toEpochMilli()
+                var wallNow = startWall
+                var elapsedNow = 10_000L
+                database.managedAppDao().upsert(
+                    ManagedAppEntity(
+                        packageName = "test.package",
+                        appLabel = "Test",
+                        addedAtMs = startWall,
+                        effectiveFromDate = previousCycle
+                    )
+                )
+                val clock = object : TimerClock {
+                    override fun elapsedRealtimeMs(): Long = elapsedNow
+                    override fun wallClockMs(): Long = wallNow
+                }
+                val coordinator = TimerCoordinator(database, clock)
+                coordinator.onForegroundState(
+                    ForegroundState("test.package", "ACTIVITY_RESUMED", wallNow)
+                )
+
+                elapsedNow += 30_000L
+                wallNow += 30_000L
+                coordinator.onForegroundState(
+                    ForegroundState("test.package", "ACTIVITY_RESUMED", wallNow)
+                )
+                val lastConfirmedWall = wallNow
+                val lastConfirmedElapsed = elapsedNow
+
+                // Roll back across the local cycle boundary. The next two seconds
+                // are not assigned to either cycle because their calendar mapping
+                // cannot be trusted after the wall-clock adjustment.
+                elapsedNow += 2_000L
+                wallNow = nextDay.atStartOfDay(zone).toInstant().toEpochMilli() - 60_000L
+                coordinator.onForegroundState(
+                    ForegroundState("test.package", "ACTIVITY_RESUMED", wallNow)
+                )
+
+                val previousSessions = database.usageSessionDao()
+                    .listForCycleAndPackage(currentCycle, "test.package")
+                val closed = previousSessions.single { it.sessionEndMs != null }
+                assertEquals(lastConfirmedWall, closed.sessionEndMs)
+                assertEquals(SessionEndStatus.VALID, closed.endStatus)
+                assertEquals(30L, MonotonicBasis.decode(closed.monotonicBasis).elapsedSeconds)
+                assertEquals(lastConfirmedElapsed, MonotonicBasis.decode(closed.monotonicBasis).endElapsedMs)
+
+                val active = database.usageSessionDao().getActive()
+                assertNotNull(active)
+                assertEquals(previousCycle, active?.cycleId)
+                assertEquals(wallNow, active?.sessionStartMs)
+                assertEquals(elapsedNow, MonotonicBasis.decode(active!!.monotonicBasis).startElapsedMs)
+                assertEquals(0, previousSessions.count { it.sessionEndMs == null })
+                assertEquals(1, database.usageSessionDao()
+                    .listForCycleAndPackage(previousCycle, "test.package")
+                    .count { it.sessionEndMs == null })
+            } finally {
+                database.close()
+            }
+        }
+    }
+
+    @Test
+    fun samplingGapInvalidatesActiveSessionAtLastConfirmedSampleAndRequiresFreshForeground(): Unit {
+        runBlocking {
+            val database = TimeWiseDatabase.build(context)
+            try {
+                val now = LocalDate.now()
+                val cycleId = now.toString()
+                var wallNow = now.atTime(12, 0).atZone(ZoneId.systemDefault())
+                    .toInstant().toEpochMilli()
+                var elapsedNow = 10_000L
+                val clock = object : TimerClock {
+                    override fun elapsedRealtimeMs(): Long = elapsedNow
+                    override fun wallClockMs(): Long = wallNow
+                }
+                database.managedAppDao().upsert(
+                    ManagedAppEntity(
+                        packageName = "test.package",
+                        appLabel = "Test",
+                        addedAtMs = wallNow,
+                        effectiveFromDate = cycleId
+                    )
+                )
+                val coordinator = TimerCoordinator(database, clock)
+                coordinator.onForegroundState(
+                    ForegroundState("test.package", "ACTIVITY_RESUMED", wallNow)
+                )
+                elapsedNow += 4_000L
+                wallNow += 4_000L
+                coordinator.onForegroundState(
+                    ForegroundState("test.package", "ACTIVITY_RESUMED", wallNow)
+                )
+                val lastConfirmedWall = wallNow
+                val lastConfirmedElapsed = elapsedNow
+
+                // Vendor freezer suspends all samples for a minute without restarting the process.
+                elapsedNow += 60_000L
+                wallNow += 60_000L
+                coordinator.onSamplingGap(
+                    reason = SessionEndReason.MONITOR_UNAVAILABLE,
+                    lastConfirmedWallMs = lastConfirmedWall,
+                    lastConfirmedElapsedMs = lastConfirmedElapsed
+                )
+
+                val invalid = database.usageSessionDao()
+                    .listForCycleAndPackage(cycleId, "test.package").single()
+                assertEquals(lastConfirmedWall, invalid.sessionEndMs)
+                assertEquals(SessionEndReason.MONITOR_UNAVAILABLE, invalid.endReason)
+                assertEquals(SessionEndStatus.INVALID, invalid.endStatus)
+                assertEquals(4L, MonotonicBasis.decode(invalid.monotonicBasis).elapsedSeconds)
+                assertNull(database.usageSessionDao().getActive())
+
+                // Stale replayed events must not reopen the old session; only a
+                // fresh foreground confirmation may start a new one.
+                coordinator.onForegroundState(
+                    ForegroundState("test.package", "ACTIVITY_RESUMED", wallNow)
+                )
+                val fresh = database.usageSessionDao().getActive()
+                assertNotNull(fresh)
+                assertEquals(wallNow, fresh?.sessionStartMs)
+                assertEquals(lastConfirmedElapsed + 60_000L,
+                    MonotonicBasis.decode(fresh!!.monotonicBasis).startElapsedMs)
+            } finally {
+                database.close()
+            }
+        }
+    }
+
+    @Test
+    fun m2SessionCycleRolloverDoesNotApplyM3LimitRulesOrWriteLimitStatistics(): Unit {
+        runBlocking {
+            val database = TimeWiseDatabase.build(context)
+            try {
+                val zone = ZoneId.systemDefault()
+                val firstDay = LocalDate.now().minusDays(1)
+                val nextDay = firstDay.plusDays(1)
+                val firstWall = firstDay.atTime(23, 59)
+                    .atZone(zone).toInstant().toEpochMilli()
+                val nextWall = nextDay.atTime(0, 1)
+                    .atZone(zone).toInstant().toEpochMilli()
+                var wallNow = firstWall
+                var elapsedNow = 10_000L
+                val cycle1 = firstDay.toString()
+                val cycle2 = nextDay.toString()
+                database.managedAppDao().upsert(
+                    ManagedAppEntity(
+                        packageName = "test.package",
+                        appLabel = "Test",
+                        addedAtMs = firstWall,
+                        effectiveFromDate = cycle1
+                    )
+                )
+                database.limitRuleDao().upsert(
+                    LimitRuleEntity(
+                        packageName = "test.package",
+                        activeLimitSeconds = 60L,
+                        pendingLimitSeconds = 120L,
+                        pendingEffectiveDate = cycle2,
+                        createdAtMs = firstWall,
+                        updatedAtMs = firstWall
+                    )
+                )
+                val clock = object : TimerClock {
+                    override fun elapsedRealtimeMs(): Long = elapsedNow
+                    override fun wallClockMs(): Long = wallNow
+                }
+                val coordinator = TimerCoordinator(database, clock)
+                coordinator.onForegroundState(
+                    ForegroundState("test.package", "ACTIVITY_RESUMED", firstWall)
+                )
+                wallNow = nextWall
+                elapsedNow += 120_000L
+                coordinator.onForegroundState(
+                    ForegroundState(null, "NO_FOREGROUND_EVENT", nextWall)
+                )
+
+                val closed = database.usageSessionDao()
+                    .listForCycleAndPackage(cycle1, "test.package")
+                    .single()
+                assertEquals(SessionEndStatus.VALID, closed.endStatus)
+                assertEquals(60L, MonotonicBasis.decode(closed.monotonicBasis).elapsedSeconds)
+                // M2 daily usage is derived from VALID usage_sessions; M3 limit snapshots stay untouched.
+                assertNull(database.dailyStatisticDao().get(cycle1, "test.package"))
+                val unchangedRule = database.limitRuleDao().get("test.package")
+                assertEquals(120L, unchangedRule?.pendingLimitSeconds)
+                assertEquals(cycle2, unchangedRule?.pendingEffectiveDate)
+                assertEquals(60L, unchangedRule?.activeLimitSeconds)
+            } finally {
+                database.close()
+            }
+        }
+    }
+}
