@@ -245,7 +245,7 @@ class ManagedAppLimitPersistenceTest {
         }
     }
     @Test
-    fun productionRepositoryUsesActiveMonotonicSessionWhenCheckingExtensionEligibility(): Unit {
+    fun productionRepositoryRejectsUnsettledActiveSessionForExtensionEligibility(): Unit {
         runBlocking {
             val database = TimeWiseDatabase.build(context)
             try {
@@ -277,16 +277,25 @@ class ManagedAppLimitPersistenceTest {
                     )
                 )
 
-                val grant = ManagedAppLimitRepository.grantExtension(
-                    database = database,
-                    packageName = packageName,
-                    durationSeconds = 300L,
-                    cycleId = cycleId,
-                    nowMs = now,
-                    grantBootCount = 4L
+                var rejectedUnsettledUsage = false
+                try {
+                    ManagedAppLimitRepository.grantExtension(
+                        database = database,
+                        packageName = packageName,
+                        durationSeconds = 300L,
+                        cycleId = cycleId,
+                        nowMs = now,
+                        grantBootCount = 4L
+                    )
+                } catch (_: IllegalArgumentException) {
+                    rejectedUnsettledUsage = true
+                }
+                assertEquals(true, rejectedUnsettledUsage)
+                assertEquals(
+                    0,
+                    database.extraAuthorizationDao()
+                        .listForCycleAndPackage(cycleId, packageName).size
                 )
-                assertEquals(1, grant.dailySequence)
-                assertEquals(true, grant.grantedElapsedRealtimeMs >= grantElapsedNow)
             } finally {
                 database.close()
             }
