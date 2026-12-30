@@ -521,4 +521,76 @@ class ManagedAppLimitPersistenceTest {
         }
     }
 
+    @Test
+    fun repositoryRejectsExtensionsForRemovedOrNotYetEffectiveApps() {
+        runBlocking {
+            val database = TimeWiseDatabase.build(context)
+            try {
+                val now = LocalDate.now().atTime(12, 0)
+                    .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                val cycleId = CycleKeys.boundaryOf(now).cycleId
+                val tomorrowId = CycleKeys.nextLocalDate(cycleId)
+                val removedPackage = "limit-persistence.removed-extension"
+                val futurePackage = "limit-persistence.future-extension"
+
+                val removedApp = ManagedAppEntity(
+                    packageName = removedPackage,
+                    appLabel = "Removed app",
+                    addedAtMs = now,
+                    managementStatus = ManagementStatus.ACTIVE,
+                    effectiveFromDate = cycleId
+                )
+                val futureApp = ManagedAppEntity(
+                    packageName = futurePackage,
+                    appLabel = "Future app",
+                    addedAtMs = now,
+                    managementStatus = ManagementStatus.ACTIVE,
+                    effectiveFromDate = tomorrowId
+                )
+                ManagedAppLimitRepository.upsertManagedApp(database, removedApp, now)
+                ManagedAppLimitRepository.upsertManagedApp(database, futureApp, now)
+                database.managedAppDao().upsert(
+                    removedApp.copy(managementStatus = ManagementStatus.REMOVED)
+                )
+
+                for (packageName in listOf(removedPackage, futurePackage)) {
+                    database.dailyStatisticDao().upsert(
+                        DailyStatisticEntity(
+                            cycleId = cycleId,
+                            cycleStartMs = now - 86_400_000L,
+                            cycleEndMs = now + 86_400_000L,
+                            packageName = packageName,
+                            totalEffectiveSeconds = 1800L,
+                            appliedLimitSeconds = 1800L,
+                            overLimitStatus = OverLimitStatus.LIMIT_REACHED,
+                            summaryData = """{"extensionCount":0,"extensionConsumedSeconds":0}"""
+                        )
+                    )
+                    var rejected = false
+                    try {
+                        ManagedAppLimitRepository.grantExtension(
+                            database = database,
+                            packageName = packageName,
+                            durationSeconds = 300L,
+                            cycleId = cycleId,
+                            nowMs = now,
+                            grantBootCount = 4L
+                        )
+                    } catch (_: IllegalArgumentException) {
+                        rejected = true
+                    }
+                    assertEquals(true, rejected)
+                    assertEquals(
+                        0,
+                        database.extraAuthorizationDao()
+                            .listForCycleAndPackage(cycleId, packageName).size
+                    )
+                }
+            } finally {
+                database.close()
+            }
+        }
+    }
+
+
 }
