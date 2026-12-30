@@ -141,6 +141,9 @@ data class ExtraAuthorizationEntity(
      */
     @ColumnInfo(name = "granted_elapsed_realtime_ms", defaultValue = "-1")
     val grantedElapsedRealtimeMs: Long = -1L,
+    /** Android BOOT_COUNT；跨重启后单调时钟基线不可直接比较。-1 表示旧数据/未知。 */
+    @ColumnInfo(name = "granted_boot_count", defaultValue = "-1")
+    val grantedBootCount: Long = -1L,
     /** ACTIVE / EXHAUSTED / CYCLE_EXPIRED。 */
     @ColumnInfo(name = "authorization_status") val authorizationStatus: AuthorizationStatus = AuthorizationStatus.ACTIVE
 )
