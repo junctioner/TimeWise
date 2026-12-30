@@ -1,6 +1,7 @@
 package com.junctioner.timewise.data
 
 import androidx.room.withTransaction
+import com.junctioner.timewise.data.AuthorizationStatus\nimport com.junctioner.timewise.limit.LimitManager
 import com.junctioner.timewise.limit.LimitRules
 
 /**
@@ -10,6 +11,55 @@ import com.junctioner.timewise.limit.LimitRules
  * independently testable with Room/Robolectric.
  */
 object ManagedAppLimitRepository {
+
+    data class ExtensionAvailability(
+        val grantedCount: Int,
+        val remainingGrants: Int,
+        val remainingActiveSeconds: Long
+    )
+
+    suspend fun extensionAvailability(
+        database: TimeWiseDatabase,
+        packageName: String,
+        cycleId: String
+    ): ExtensionAvailability {
+        val authorizations = database.extraAuthorizationDao()
+            .listForCycleAndPackage(cycleId, packageName)
+        return ExtensionAvailability(
+            grantedCount = authorizations.size,
+            remainingGrants = (LimitRules.MAX_EXTENSIONS_PER_CYCLE - authorizations.size).coerceAtLeast(0),
+            remainingActiveSeconds = authorizations
+                .filter { it.authorizationStatus == AuthorizationStatus.ACTIVE } // replaced below
+                .sumOf { it.remainingSeconds }
+        )
+    }
+
+    suspend fun grantExtension(
+        database: TimeWiseDatabase,
+        packageName: String,
+        durationSeconds: Long,
+        cycleId: String,
+        nowMs: Long,
+        grantElapsedRealtimeMs: Long
+    ): ExtraAuthorizationEntity {
+        require(CycleKeys.boundaryOf(nowMs).cycleId == cycleId) {
+            "extension authorization cannot be granted outside the current cycle"
+        }
+        val manager = LimitManager(
+            managedAppDao = database.managedAppDao(),
+            limitRuleDao = database.limitRuleDao(),
+            extraAuthorizationDao = database.extraAuthorizationDao(),
+            dailyStatisticDao = database.dailyStatisticDao(),
+            runInTransaction = { block -> database.withTransaction { block() } }
+        )
+        return manager.grantExtension(
+            packageName = packageName,
+            durationSeconds = durationSeconds,
+            cycleId = cycleId,
+            nowMs = nowMs,
+            grantElapsedRealtimeMs = grantElapsedRealtimeMs
+        )
+    }
 
     suspend fun ensureDefaultRulesForActiveApps(
         database: TimeWiseDatabase,
