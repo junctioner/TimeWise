@@ -44,7 +44,10 @@ class LimitManager(
      * 结算一段有效前台使用：先填正常额度，超出部分按序从 ACTIVE 授权扣除；
      * 同步更新每日统计的超时状态与延长汇总。调用方须在事务中。
      */
-    suspend fun applyValidUsageInTransaction(\n        close: SessionClose,\n        currentBootCount: Long = -1L\n    ): LimitEvaluation {
+    suspend fun applyValidUsageInTransaction(
+        close: SessionClose,
+        currentBootCount: Long = -1L
+    ): LimitEvaluation {
         if (close.status != SessionEndStatus.VALID) {
             return evaluate(close.segment.packageName, close.segment.cycleId)
                 ?: LimitRules.evaluate(0L, activeLimitInTransaction(close.segment.packageName), emptyList())
