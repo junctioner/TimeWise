@@ -373,3 +373,21 @@ class LimitManagerTest {
     }
 
 }
+    @Test
+    fun extensionGrantIsRejectedBeforeEffectiveDailyLimitIsReached() = runBlocking {
+        var rejected = false
+        try {
+            manager.grantExtension(
+                packageName = pkg,
+                durationSeconds = 300L,
+                cycleId = cycle,
+                nowMs = 2_000L,
+                effectiveUsedSeconds = 99L
+            )
+        } catch (_: IllegalArgumentException) {
+            rejected = true
+        }
+        assertTrue(rejected)
+        assertEquals(0, manager.evaluate(pkg, cycle)?.extensionCount)
+    }
+
