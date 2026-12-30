@@ -59,6 +59,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         limitPrompt.value = intent.toLimitPrompt()
+            ?: LimitNotificationStore(this).latestPending()?.toLimitPrompt()
+            ?: LimitNotificationStore(this).latestPending()?.toLimitPrompt()
         if (MonitorEnabledStore.isEnabled(this)) {
             startForegroundService(Intent(this, MonitoringService::class.java))
             maybeRequestNotificationPermission()
@@ -70,7 +72,7 @@ class MainActivity : ComponentActivity() {
                     if (prompt == null) {
                         ProbeScreen(this, refreshKey.value) { refreshKey.value++ }
                     } else {
-                        LimitReachedScreen(prompt) { returnToHome() }
+                        LimitReachedScreen(prompt) { acknowledgeLimitPrompt(prompt) }
                     }
                     if (prompt == null && showNotificationPermissionPrompt.value) {
                         AlertDialog(
@@ -117,6 +119,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun acknowledgeLimitPrompt(prompt: LimitPrompt) {
+        LimitNotificationStore(this).clearPending(prompt.cycleId, prompt.packageName)
+        limitPrompt.value = null
+        returnToHome()
+    }
+
     private fun returnToHome() {
         startActivity(
             Intent(Intent.ACTION_MAIN)
@@ -134,6 +142,15 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_LIMIT_SECONDS = "com.junctioner.timewise.extra.LIMIT_SECONDS"
     }
 }
+
+private fun PendingLimitReminder.toLimitPrompt(): LimitPrompt =
+    LimitPrompt(
+        packageName = packageName,
+        appLabel = appLabel,
+        cycleId = cycleId,
+        usedSeconds = usedSeconds,
+        limitSeconds = limitSeconds
+    )
 
 private fun Intent.toLimitPrompt(): LimitPrompt? {
     val packageName = getStringExtra(MainActivity.EXTRA_LIMIT_PACKAGE) ?: return null
