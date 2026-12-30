@@ -15,8 +15,16 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.junctioner.timewise.data.ManagedAppEntity
+import com.junctioner.timewise.data.ManagementStatus
+import com.junctioner.timewise.data.TimeWiseDatabase
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 
@@ -27,7 +35,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        startForegroundService(Intent(this, MonitoringService::class.java))
+        if (MonitorEnabledStore.isEnabled(this)) {
+            startForegroundService(Intent(this, MonitoringService::class.java))
+        }
         setContent {
             MaterialTheme {
                 Surface(Modifier.fillMaxSize()) {
@@ -47,8 +57,29 @@ class MainActivity : ComponentActivity() {
 private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit) {
     val apps = remember(refreshKey) { loadLaunchableApps(context) }
     val appLabels = remember(apps) { apps.associate { it.packageName to it.label } }
-    val permissionGranted = remember(refreshKey) { hasUsageAccess(context) }
+    var permissionGranted by remember { mutableStateOf(hasUsageAccess(context)) }
     val probe = remember(context) { UsageStatsProbe(context) }
+    val database = remember(context) { TimeWiseDatabase.build(context) }
+    val scope = rememberCoroutineScope()
+    var managedApps by remember { mutableStateOf<Map<String, ManagedAppEntity>>(emptyMap()) }
+    var managementError by remember { mutableStateOf<String?>(null) }
+    var managementBusyPackage by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(database) {
+        onDispose { database.close() }
+    }
+
+    LaunchedEffect(database, refreshKey) {
+        try {
+            managedApps = withContext(Dispatchers.IO) {
+                database.managedAppDao().listAll().associateBy { it.packageName }
+            }
+            managementError = null
+        } catch (t: Throwable) {
+            managementError = t.message ?: t.javaClass.simpleName
+        }
+    }
+
     var result by remember(permissionGranted) {
         mutableStateOf(
             if (permissionGranted) probe.readForeground()
@@ -56,6 +87,15 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
         )
     }
     var selectedPage by remember { mutableStateOf(0) }
+
+    // 使用情况访问权限可在系统设置中随时撤销或恢复，定期同步避免界面显示过期状态。
+    LaunchedEffect(Unit) {
+        while (true) {
+            val granted = hasUsageAccess(context)
+            if (granted != permissionGranted) permissionGranted = granted
+            delay(2_000L)
+        }
+    }
 
     LaunchedEffect(permissionGranted) {
         if (permissionGranted) {
@@ -69,10 +109,43 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
     val timeFormatter = remember {
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
     }
+    val dateFormatter = remember { DateTimeFormatter.ISO_LOCAL_DATE }
+
+    fun setManaged(app: LaunchableApp, existing: ManagedAppEntity?) {
+        scope.launch {
+            managementBusyPackage = app.packageName
+            try {
+                withContext(Dispatchers.IO) {
+                    val now = System.currentTimeMillis()
+                    val entity = if (existing?.managementStatus == ManagementStatus.ACTIVE) {
+                        existing.copy(managementStatus = ManagementStatus.REMOVED)
+                    } else {
+                        ManagedAppEntity(
+                            packageName = app.packageName,
+                            appLabel = app.label,
+                            addedAtMs = now,
+                            managementStatus = ManagementStatus.ACTIVE,
+                            effectiveFromDate = LocalDate.now().plusDays(1).format(dateFormatter)
+                        )
+                    }
+                    database.managedAppDao().upsert(entity)
+                }
+                managedApps = withContext(Dispatchers.IO) {
+                    database.managedAppDao().listAll().associateBy { it.packageName }
+                }
+                managementError = null
+            } catch (t: Throwable) {
+                managementError = t.message ?: t.javaClass.simpleName
+            } finally {
+                managementBusyPackage = null
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
+        MonitorHealthPanel(context, refreshKey)
         Text(
-            "专注时光 · M1 技术验证",
+            "专注时光 · M2 前台监控",
             modifier = Modifier.padding(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 4.dp),
             style = MaterialTheme.typography.headlineSmall
         )
@@ -180,19 +253,57 @@ private fun ProbeScreen(context: Context, refreshKey: Int, onRefresh: () -> Unit
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text("应用数量：${apps.size}", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            "加入管理后从次日开始统计和限制；移除管理不会删除已有历史记录。",
+                            style = MaterialTheme.typography.bodySmall
+                        )
                         OutlinedButton(onClick = onRefresh) {
                             Text("刷新应用列表")
                         }
+                        managementError?.let {
+                            Text("管理操作失败：$it", color = MaterialTheme.colorScheme.error)
+                        }
                     }
                     items(apps, key = { it.packageName }) { app ->
-                        Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                        val managed = managedApps[app.packageName]
+                        val isActive = managed?.managementStatus == ManagementStatus.ACTIVE
+                        Column(
+                            Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
                             Text(app.label, style = MaterialTheme.typography.titleMedium)
                             Text(app.packageName, style = MaterialTheme.typography.bodySmall)
+                            if (isActive) {
+                                Text(
+                                    "管理中 · ${managed?.effectiveFromDate} 生效",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            } else if (managed?.managementStatus == ManagementStatus.REMOVED) {
+                                Text("曾加入管理，当前已移除", style = MaterialTheme.typography.bodySmall)
+                            }
+                            Row {
+                                if (isActive) {
+                                    OutlinedButton(
+                                        enabled = managementBusyPackage != app.packageName,
+                                        onClick = { setManaged(app, managed) }
+                                    ) { Text("移除管理") }
+                                } else {
+                                    Button(
+                                        enabled = managementBusyPackage != app.packageName,
+                                        onClick = { setManaged(app, managed) }
+                                    ) { Text("加入管理") }
+                                }
+                                if (managementBusyPackage == app.packageName) {
+                                    Text("处理中…", modifier = Modifier.padding(start = 10.dp, top = 12.dp))
+                                }
+                            }
                         }
                         Divider()
                     }
                 }
             }
+
             else -> DatabaseInspectorScreen(context, refreshKey, onRefresh)
         }
     }
@@ -231,5 +342,6 @@ private fun loadLaunchableApps(context: Context): List<LaunchableApp> {
             )
         }
         .distinctBy { it.packageName }
+        .filterNot { it.packageName == context.packageName }
         .sortedBy { it.label.lowercase() }
 }

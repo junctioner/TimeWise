@@ -1,5 +1,6 @@
 package com.junctioner.timewise.timer
 
+import com.junctioner.timewise.ForegroundBoundaryPolicy
 import com.junctioner.timewise.ForegroundEventReducer
 import com.junctioner.timewise.ForegroundState
 import com.junctioner.timewise.SystemUiPackagePolicy
@@ -179,11 +180,16 @@ class ForegroundTimerEngine(
 
     /**
      * 监控中断时关闭当前会话为 INVALID，不计入不可确认区间（PRD 2.2 / 6.3）。
+     *
+     * 正常中断（权限撤销、服务停止）以当前时刻结算；进程冻结等采样停滞场景必须
+     * 传入最后一次已确认采样时刻，避免把停滞区间写进周期与单调时长基准。
      */
     fun interrupt(
         reason: SessionEndReason,
         resetHour: Int = 0,
-        resetMinute: Int = 0
+        resetMinute: Int = 0,
+        confirmedWallMs: Long? = null,
+        confirmedElapsedMs: Long? = null
     ): List<TimerDecision> {
         val segment = active ?: return emptyList()
         active = null
@@ -191,8 +197,8 @@ class ForegroundTimerEngine(
             TimerDecision.CloseSession(
                 closeSegment(
                     segment = segment,
-                    endWallMs = clock.wallClockMs(),
-                    endElapsedMs = clock.elapsedRealtimeMs(),
+                    endWallMs = confirmedWallMs ?: clock.wallClockMs(),
+                    endElapsedMs = confirmedElapsedMs ?: clock.elapsedRealtimeMs(),
                     reason = reason,
                     status = SessionEndStatus.INVALID,
                     resetHour = resetHour,
@@ -282,6 +288,8 @@ class ForegroundTimerEngine(
         "KEYGUARD_HIDDEN" -> SessionEndReason.LOCKED
         "ACTIVITY_PAUSED",
         "MOVE_TO_BACKGROUND" -> SessionEndReason.BACKGROUND
+        ForegroundBoundaryPolicy.SELF_FOREGROUND_EVENT,
+        ForegroundBoundaryPolicy.RESTART_CONFIRMED_EVENT -> SessionEndReason.APP_SWITCH
         ForegroundEventReducer.AMBIGUOUS_MULTI_WINDOW,
         "NO_FOREGROUND_EVENT" -> SessionEndReason.UNKNOWN
         else -> if (systemUiPolicy.isSystemUi(state.packageName)) {

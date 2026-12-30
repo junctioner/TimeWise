@@ -92,6 +92,29 @@ class TimerCoordinator(
         apply(decisions)
     }
 
+    /**
+     * 采样停滞（如厂商后台冻结）恢复后调用：仅按最后一次已确认采样时刻关闭活跃会话为 INVALID，
+     * 并清空引擎内存状态与周期基线，等待新确认的前台状态再开启新会话（PRD 6.3）。
+     */
+    suspend fun onSamplingGap(
+        reason: SessionEndReason,
+        lastConfirmedWallMs: Long,
+        lastConfirmedElapsedMs: Long
+    ) {
+        if (recoveryRequired) restore()
+        val decisions = engine.interrupt(
+            reason = reason,
+            resetHour = resetHourProvider(),
+            resetMinute = resetMinuteProvider(),
+            confirmedWallMs = lastConfirmedWallMs,
+            confirmedElapsedMs = lastConfirmedElapsedMs
+        )
+        apply(decisions)
+        engine.reset()
+        activeSessionId = null
+        recoveryRequired = false
+    }
+
     /** 读取受控应用生效日期快照（不采集其他应用数据）。 */
     private suspend fun refreshEligibility() {
         eligibilitySnapshot.clear()

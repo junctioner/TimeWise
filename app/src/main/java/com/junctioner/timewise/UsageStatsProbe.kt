@@ -7,6 +7,7 @@ import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 
 data class ForegroundRecord(
     val packageName: String,
@@ -34,6 +35,10 @@ data class ForegroundResult(
 internal object UsageEventClockPolicy {
     fun shouldResetCursor(lastQueryTimeMillis: Long, nowMillis: Long): Boolean =
         lastQueryTimeMillis > 0L && nowMillis < lastQueryTimeMillis
+
+    /** Events published before a monitoring gap must never re-activate a stale foreground state. */
+    fun shouldIgnoreStaleEvent(eventTimeMillis: Long, ignoreBeforeMillis: Long): Boolean =
+        ignoreBeforeMillis > 0L && eventTimeMillis < ignoreBeforeMillis
 }
 
 /** Diagnostic-only UsageEvents inference. No other-app UI or content is accessed. */
@@ -42,6 +47,14 @@ class UsageStatsProbe(private val context: Context) {
     private var foregroundPackage: String? = null
     private var latestType = "NO_FOREGROUND_EVENT"
     private var latestTime = 0L
+    private var ignoreEventsBeforeMillis = 0L
+    private var handledSelfResumeTimeMillis = 0L
+    private var foregroundBeforeLock: String? = null
+    private var lastConfirmedForeground: String? = null
+    private var lockBoundaryTimeMillis = 0L
+    private var unlockConfirmationPending = false
+    private var freshStart = true
+    private val processStartedElapsedMs = SystemClock.elapsedRealtime()
     private val foregroundHistory = linkedMapOf<String, ForegroundRecord>()
 
     @Synchronized
@@ -89,6 +102,12 @@ class UsageStatsProbe(private val context: Context) {
         if (events != null) {
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
+                if (UsageEventClockPolicy.shouldIgnoreStaleEvent(
+                        event.timeStamp, ignoreEventsBeforeMillis
+                    )
+                ) {
+                    continue
+                }
                 val type = event.eventType
                 val packageName = event.packageName
                 eventCount++
@@ -142,9 +161,72 @@ class UsageStatsProbe(private val context: Context) {
             context.packageName,
             selfResumeTimeMillis
         )
-        foregroundPackage = reduced.packageName
-        latestType = reduced.eventType
-        latestTime = reduced.eventTimeMillis
+        val selfResume = ForegroundBoundaryPolicy.applySelfResume(
+            state = reduced,
+            selfResumeTimeMillis = selfResumeTimeMillis,
+            handledSelfResumeTimeMillis = handledSelfResumeTimeMillis,
+            nowMillis = now
+        )
+        handledSelfResumeTimeMillis = selfResume.handledSelfResumeTimeMillis
+        var state = selfResume.state
+        if (selfResume.triggered) {
+            // The user opened TimeWise: the previous app's PAUSED was suppressed
+            // by the self-resume tolerance, so end its inferred foreground now
+            // rather than attributing TimeWise foreground time to it.
+            foregroundBeforeLock = null
+            lastConfirmedForeground = null
+            lockBoundaryTimeMillis = 0L
+            unlockConfirmationPending = false
+        } else {
+            val screenOff = screenUnavailable ||
+                ForegroundBoundaryPolicy.isScreenOffBoundary(state.eventType)
+            if (screenOff) {
+                if (foregroundBeforeLock == null) {
+                    foregroundBeforeLock =
+                        foregroundPackage ?: state.packageName ?: lastConfirmedForeground
+                    lockBoundaryTimeMillis = now
+                }
+                unlockConfirmationPending = true
+            } else if (unlockConfirmationPending &&
+                ForegroundBoundaryPolicy.isUnlockBoundary(state.eventType)
+            ) {
+                unlockConfirmationPending = false
+                val candidate = foregroundBeforeLock
+                foregroundBeforeLock = null
+                state = ForegroundBoundaryPolicy.resolveUnlockConfirmation(
+                    state = state,
+                    events = probeEvents,
+                    candidatePackage = candidate,
+                    lockBoundaryTimeMillis = lockBoundaryTimeMillis,
+                    nowMillis = now
+                )
+                lockBoundaryTimeMillis = 0L
+                if (state.packageName != null) lastConfirmedForeground = state.packageName
+            } else if (state.packageName != null) {
+                lastConfirmedForeground = state.packageName
+                foregroundBeforeLock = null
+                unlockConfirmationPending = false
+            }
+        }
+        if (freshStart && state.packageName == null && !selfResume.triggered) {
+            // elapsedRealtime starts at boot, so measure the window from this
+            // probe's construction (boot receiver or process restart) to exclude
+            // the pre-restart ACTIVITY_RESUMED that shutdown never emits a PAUSED for.
+            val evidenceWindowMillis =
+                (SystemClock.elapsedRealtime() - processStartedElapsedMs)
+                    .coerceAtMost(RESTART_EVIDENCE_WINDOW_MILLIS)
+            state = ForegroundBoundaryPolicy.resolveRestartConfirmation(
+                state = state,
+                events = probeEvents,
+                ownPackageName = context.packageName,
+                systemUiPackages = SystemUiPackagePolicy.DEFAULT_SYSTEM_UI_PACKAGES,
+                windowStartTimeMillis = now - evidenceWindowMillis,
+                nowMillis = now
+            )
+        }
+        foregroundPackage = state.packageName
+        latestType = state.eventType
+        latestTime = state.eventTimeMillis
         lastQueryTime = now
 
         // Query even while locked/screen-off so the event cursor does not jump
@@ -152,6 +234,9 @@ class UsageStatsProbe(private val context: Context) {
         if (screenUnavailable) {
             foregroundPackage = null
             latestType = if (!power.isInteractive) "SCREEN_NON_INTERACTIVE" else "KEYGUARD_SHOWN"
+            // Advance the cursor to this sample so replayed screen-off events do
+            // not repeatedly clear the inferred state; unlock events are later
+            // than this sample and still pass the reducer's timestamp filter.
             latestTime = now
             return ForegroundResult(
                 "屏幕关闭或锁屏", null, latestType, latestTime,
@@ -159,6 +244,7 @@ class UsageStatsProbe(private val context: Context) {
             )
         }
 
+        freshStart = false
         return if (foregroundPackage.isNullOrBlank()) {
             ForegroundResult(
                 "无法确认前台应用（UNKNOWN）", null, latestType, latestTime,
@@ -209,11 +295,26 @@ class UsageStatsProbe(private val context: Context) {
         }
     }
 
+    /** Discard stale inference and replayed events from before a monitoring gap. */
+    @Synchronized
+    fun resetAfterGap(nowMillis: Long) {
+        reset()
+        lastQueryTime = nowMillis
+        ignoreEventsBeforeMillis = nowMillis - EVENT_PUBLISH_TOLERANCE_MILLIS
+    }
+
     private fun reset() {
         lastQueryTime = 0L
         foregroundPackage = null
         latestType = "NO_FOREGROUND_EVENT"
         latestTime = 0L
+        ignoreEventsBeforeMillis = 0L
+        handledSelfResumeTimeMillis = 0L
+        foregroundBeforeLock = null
+        lastConfirmedForeground = null
+        lockBoundaryTimeMillis = 0L
+        unlockConfirmationPending = false
+        freshStart = true
         foregroundHistory.clear()
     }
 
@@ -221,5 +322,9 @@ class UsageStatsProbe(private val context: Context) {
         const val INITIAL_LOOKBACK_MILLIS = 24L * 60L * 60L * 1000L
         const val QUERY_OVERLAP_MILLIS = 2L * 60L * 1000L
         const val MAX_HISTORY_RECORDS = 100
+        /** UsageEvents publication may lag a couple of seconds behind wall clock. */
+        const val EVENT_PUBLISH_TOLERANCE_MILLIS = 2_000L
+        /** Upper bound for post-boot / post-restart foreground evidence. */
+        const val RESTART_EVIDENCE_WINDOW_MILLIS = 60_000L
     }
 }
