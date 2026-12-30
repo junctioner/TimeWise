@@ -362,7 +362,10 @@ class LimitManagerTest {
         }
 
         val evaluation = manager.evaluate(pkg, cycle)!!
-        assertEquals(70L, evaluation.consumedExtensionSeconds)
+        val authorizations = authDao.listForCycleAndPackage(cycle, pkg)
+        assertEquals(300L, authorizations[0].consumedSeconds)
+        assertEquals(50L, authorizations[1].consumedSeconds)
+        assertEquals(350L, evaluation.consumedExtensionSeconds)
         assertEquals(250L, evaluation.remainingExtensionSeconds)
     }
 
