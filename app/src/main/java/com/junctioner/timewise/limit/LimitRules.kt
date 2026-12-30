@@ -142,11 +142,17 @@ object LimitRules {
             ) continue
 
             val grantElapsedMs = when {
+                // Legacy grants have no monotonic baseline; process recovery makes
+                // any session spanning the migration INVALID, so a new confirmed
+                // session may treat the legacy grant as already available.
                 authorization.grantedElapsedRealtimeMs < 0L -> sessionStartElapsedMs
-                currentBootCount >= 0L && authorization.grantedBootCount == currentBootCount ->
+                // A timestamp without a trustworthy boot identity cannot be
+                // compared with this session's elapsedRealtime clock. Fail closed.
+                currentBootCount < 0L || authorization.grantedBootCount < 0L ->
+                    sessionEndElapsedMs
+                authorization.grantedBootCount == currentBootCount ->
                     authorization.grantedElapsedRealtimeMs
-                currentBootCount >= 0L -> sessionStartElapsedMs // grant predates this device boot
-                else -> sessionEndElapsedMs // unknown boot identity: never backdate consumption
+                else -> sessionStartElapsedMs // known grant from a previous device boot
             }
             val eligibleStartMs = maxOf(cursorElapsedMs, sessionStartElapsedMs, grantElapsedMs)
             if (eligibleStartMs >= sessionEndElapsedMs) {
