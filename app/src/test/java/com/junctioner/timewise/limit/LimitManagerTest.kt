@@ -324,4 +324,46 @@ class LimitManagerTest {
         assertEquals(300L, manager.evaluate(pkg, cycle)?.remainingExtensionSeconds)
     }
 
+    @Test
+    fun sequentialGrantsDoNotConsumeBeforeEachGrantOrDoubleCountElapsedTime() = runBlocking {
+        authDao.insert(
+            ExtraAuthorizationEntity(
+                packageName = pkg,
+                cycleId = cycle,
+                dailySequence = 1,
+                grantedDurationSeconds = 300L,
+                consumedSeconds = 280L,
+                remainingSeconds = 20L,
+                grantedAtMs = 110_000L,
+                grantedElapsedRealtimeMs = 110_000L,
+                grantedBootCount = 7L
+            )
+        )
+        manager.grantExtension(
+            packageName = pkg,
+            durationSeconds = 300L,
+            cycleId = cycle,
+            nowMs = 150_000L,
+            grantElapsedRealtimeMs = 150_000L,
+            grantBootCount = 7L
+        )
+        val activeClose = SessionClose(
+            segment = ActiveSegment(pkg, cycle, 1L, 10_000L),
+            endWallMs = 191_000L,
+            endElapsedMs = 200_000L,
+            reason = SessionEndReason.APP_SWITCH,
+            status = SessionEndStatus.VALID,
+            elapsedSeconds = 190L,
+            cycleStartMs = 0L,
+            cycleEndMs = 86_400_000L
+        )
+        manager.transact {
+            manager.applyValidUsageInTransaction(activeClose, currentBootCount = 7L)
+        }
+
+        val evaluation = manager.evaluate(pkg, cycle)!!
+        assertEquals(70L, evaluation.consumedExtensionSeconds)
+        assertEquals(250L, evaluation.remainingExtensionSeconds)
+    }
+
 }
