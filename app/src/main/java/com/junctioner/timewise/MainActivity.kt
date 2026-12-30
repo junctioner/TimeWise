@@ -235,10 +235,8 @@ private fun LimitReachedScreen(
                         nowMs = nowMs,
                         grantBootCount = grantBootCount
                     )
-                    LimitNotificationStore(context).apply {
-                        clearPending(prompt.cycleId, prompt.packageName)
-                        clearReached(prompt.cycleId, prompt.packageName)
-                    }
+                    LimitNotificationStore(context)
+                        .clearForExtension(prompt.cycleId, prompt.packageName)
                     ManagedAppLimitRepository.extensionAvailability(
                         database = database,
                         packageName = prompt.packageName,
