@@ -1,7 +1,6 @@
 package com.junctioner.timewise.data
 
 import android.content.Context
-import android.os.SystemClock
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -62,9 +61,8 @@ abstract class TimeWiseDatabase : RoomDatabase() {
                         "INTEGER NOT NULL DEFAULT -1"
                 )
                 db.execSQL(
-                    "UPDATE extra_authorizations SET granted_elapsed_realtime_ms = ? " +
-                        "WHERE authorization_status = 'ACTIVE'",
-                    arrayOf(SystemClock.elapsedRealtime())
+                    "ALTER TABLE extra_authorizations ADD COLUMN granted_boot_count " +
+                        "INTEGER NOT NULL DEFAULT -1"
                 )
             }
         }
