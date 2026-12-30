@@ -198,6 +198,10 @@ private fun LimitReachedScreen(
     }
 
     fun grantExtension(durationSeconds: Long) {
+        if (!MonitorEnabledStore.isEnabled(context)) {
+            extensionMessage = "监控与限制已关闭，无法申请延长。请先主动重新开启。"
+            return
+        }
         if (prompt.usedSeconds < prompt.limitSeconds) {
             extensionMessage = "当前记录尚未达到限额，不能申请延长。"
             return
