@@ -1,6 +1,7 @@
 package com.junctioner.timewise.data
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.room.withTransaction
 import java.time.LocalDate
 import kotlinx.coroutines.runBlocking
@@ -244,6 +245,55 @@ class ManagedAppLimitPersistenceTest {
         }
     }
     @Test
+    fun productionRepositoryUsesActiveMonotonicSessionWhenCheckingExtensionEligibility(): Unit {
+        runBlocking {
+            val database = TimeWiseDatabase.build(context)
+            try {
+                val now = System.currentTimeMillis()
+                val cycleId = CycleKeys.boundaryOf(now).cycleId
+                val packageName = "limit-persistence.active-extension"
+                ManagedAppLimitRepository.upsertManagedApp(
+                    database,
+                    ManagedAppEntity(
+                        packageName = packageName,
+                        appLabel = "Active extension app",
+                        addedAtMs = now,
+                        managementStatus = ManagementStatus.ACTIVE,
+                        effectiveFromDate = cycleId
+                    ),
+                    now
+                )
+                val grantElapsedNow = SystemClock.elapsedRealtime()
+                database.usageSessionDao().insert(
+                    UsageSessionEntity(
+                        packageName = packageName,
+                        cycleId = cycleId,
+                        sessionStartMs = now - 1_800_000L,
+                        monotonicBasis = MonotonicBasis(
+                            startElapsedMs = grantElapsedNow - 1_800_000L,
+                            endElapsedMs = null,
+                            accumulatedSeconds = 0L
+                        ).encode()
+                    )
+                )
+
+                val grant = ManagedAppLimitRepository.grantExtension(
+                    database = database,
+                    packageName = packageName,
+                    durationSeconds = 300L,
+                    cycleId = cycleId,
+                    nowMs = now,
+                    grantBootCount = 4L
+                )
+                assertEquals(1, grant.dailySequence)
+                assertEquals(true, grant.grantedElapsedRealtimeMs >= grantElapsedNow)
+            } finally {
+                database.close()
+            }
+        }
+    }
+
+    @Test
     fun productionRepositoryPersistsMonotonicExtensionGrantAndEnforcesDailyCount(): Unit {
         runBlocking {
             val database = TimeWiseDatabase.build(context)
@@ -270,19 +320,42 @@ class ManagedAppLimitPersistenceTest {
                 assertEquals(0, initial.grantedCount)
                 assertEquals(2, initial.remainingGrants)
 
+                // A caller cannot authorize an extension by supplying a fabricated
+                // used-seconds value: the production repository requires DB evidence.
+                var rejectedWithoutUsage = false
+                try {
+                    ManagedAppLimitRepository.grantExtension(
+                        database, packageName, 300L, cycleId, now, 4L
+                    )
+                } catch (_: IllegalArgumentException) {
+                    rejectedWithoutUsage = true
+                }
+                assertEquals(true, rejectedWithoutUsage)
+
+                database.dailyStatisticDao().upsert(
+                    DailyStatisticEntity(
+                        cycleId = cycleId,
+                        cycleStartMs = now - 86_400_000L,
+                        cycleEndMs = now + 86_400_000L,
+                        packageName = packageName,
+                        totalEffectiveSeconds = 1800L,
+                        appliedLimitSeconds = 1800L,
+                        overLimitStatus = OverLimitStatus.LIMIT_REACHED,
+                        summaryData = "{\\"extensionCount\\":0,\\"extensionConsumedSeconds\\":0}"
+                    )
+                )
+
                 ManagedAppLimitRepository.grantExtension(
                     database = database,
                     packageName = packageName,
                     durationSeconds = 300L,
                     cycleId = cycleId,
                     nowMs = now,
-                    grantElapsedRealtimeMs = 12_345L,
-                    grantBootCount = 4L,
-                    effectiveUsedSeconds = 1800L
+                    grantBootCount = 4L
                 )
                 val first = database.extraAuthorizationDao()
                     .listForCycleAndPackage(cycleId, packageName).single()
-                assertEquals(12_345L, first.grantedElapsedRealtimeMs)
+                assertEquals(true, first.grantedElapsedRealtimeMs > 0L)
                 assertEquals(4L, first.grantedBootCount)
 
                 ManagedAppLimitRepository.grantExtension(
@@ -291,9 +364,7 @@ class ManagedAppLimitPersistenceTest {
                     durationSeconds = 600L,
                     cycleId = cycleId,
                     nowMs = now + 1L,
-                    grantElapsedRealtimeMs = 12_346L,
-                    grantBootCount = 4L,
-                    effectiveUsedSeconds = 1800L
+                    grantBootCount = 4L
                 )
                 val availability = ManagedAppLimitRepository.extensionAvailability(
                     database, packageName, cycleId
@@ -310,9 +381,7 @@ class ManagedAppLimitPersistenceTest {
                         durationSeconds = 300L,
                         cycleId = cycleId,
                         nowMs = now + 2L,
-                        grantElapsedRealtimeMs = 12_347L,
-                        grantBootCount = 4L,
-                        effectiveUsedSeconds = 1800L
+                        grantBootCount = 4L
                     )
                 } catch (_: IllegalArgumentException) {
                     rejectedThird = true
