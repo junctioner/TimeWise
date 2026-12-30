@@ -48,7 +48,7 @@ class ForegroundTimerEngine(
             endElapsedMs = nowElapsed.coerceAtLeast(segment.startElapsedMs),
             accumulatedSeconds = segment.accumulatedSeconds
         ).elapsedSeconds ?: 0L
-        return ActiveUsageSnapshot(segment, elapsedSeconds)
+        return ActiveUsageSnapshot(segment, elapsedSeconds, nowElapsed)
     }
 
     /**
