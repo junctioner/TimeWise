@@ -82,6 +82,41 @@ class LimitManager(
         return evaluation
     }
 
+    /**
+     * 只读评估当前活动会话：将未结算的单调时钟时长叠加到持久化统计基线上。
+     * 不写 daily_statistics 或授权记录；会话关闭时由 applyValidUsageInTransaction 正式结算。
+     */
+    suspend fun evaluateProjectedUsage(
+        packageName: String,
+        cycleId: String,
+        additionalSeconds: Long,
+        cycleStartMs: Long,
+        cycleEndMs: Long
+    ): LimitOutcome? {
+        val app = managedAppDao.get(packageName) ?: return null
+        if (app.managementStatus != ManagementStatus.ACTIVE || app.effectiveFromDate > cycleId) {
+            return null
+        }
+        val existing = dailyStatisticDao.get(cycleId, packageName)
+        val usedBefore = existing?.totalEffectiveSeconds ?: 0L
+        val appliedLimit = existing?.appliedLimitSeconds ?: activeLimitInTransaction(packageName)
+        val delta = additionalSeconds.coerceAtLeast(0L)
+        val normalCredits = minOf(delta, (appliedLimit - usedBefore).coerceAtLeast(0L))
+        val extensionDelta = delta - normalCredits
+        val authorizations = extraAuthorizationDao.listForCycleAndPackage(cycleId, packageName)
+        val consumption = LimitRules.allocateExtensionConsumption(authorizations, extensionDelta)
+        val updatedBySequence = consumption.updated.associateBy { it.dailySequence }
+        val projectedAuthorizations = authorizations.map {
+            updatedBySequence[it.dailySequence] ?: it
+        }
+        val evaluation = LimitRules.evaluate(
+            usedSeconds = usedBefore + delta,
+            activeLimitSeconds = appliedLimit,
+            authorizations = projectedAuthorizations
+        )
+        return LimitOutcome(cycleId, packageName, evaluation)
+    }
+
     /** 用户创建 5 分钟或 10 分钟延长授权，当前统计周期内立即可用（PRD 3.2、4）。 */
     suspend fun grantExtension(
         packageName: String,
