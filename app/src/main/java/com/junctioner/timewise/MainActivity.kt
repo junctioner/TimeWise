@@ -59,7 +59,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         limitPrompt.value = intent.toLimitPrompt()
-            ?: LimitNotificationStore(this).latestPending()?.toLimitPrompt()
+            ?: LimitNotificationStore(this).latestPending(LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE))?.toLimitPrompt()
         if (MonitorEnabledStore.isEnabled(this)) {
             startForegroundService(Intent(this, MonitoringService::class.java))
             maybeRequestNotificationPermission()
@@ -100,7 +100,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         limitPrompt.value = intent.toLimitPrompt()
-            ?: LimitNotificationStore(this).latestPending()?.toLimitPrompt()
+            ?: LimitNotificationStore(this).latestPending(LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE))?.toLimitPrompt()
     }
 
     override fun onResume() {
