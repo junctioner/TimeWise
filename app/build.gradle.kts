@@ -24,6 +24,7 @@ android {
         arg("room.schemaLocation", "$projectDir/schemas")
         arg("room.exportSchema", "true")
     }
+    sourceSets.getByName("test").resources.srcDir("schemas")
 }
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
