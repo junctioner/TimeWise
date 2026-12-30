@@ -27,6 +27,8 @@ class LimitNotificationStoreTest {
         assertTrue(store.shouldNotify("2026-12-30", "sample.package"))
 
         store.markReachedNotified("2026-12-30", "sample.package")
+        // A new store instance represents a service/process restart.
+        store = LimitNotificationStore(context)
 
         assertFalse(store.shouldNotify("2026-12-30", "sample.package"))
         assertFalse(store.shouldNotify("2026-12-30", "sample.package"))
