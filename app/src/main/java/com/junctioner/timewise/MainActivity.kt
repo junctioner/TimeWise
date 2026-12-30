@@ -224,7 +224,8 @@ private fun LimitReachedScreen(
                         cycleId = prompt.cycleId,
                         nowMs = nowMs,
                         grantElapsedRealtimeMs = grantElapsedMs,
-                        grantBootCount = grantBootCount
+                        grantBootCount = grantBootCount,
+                        effectiveUsedSeconds = prompt.usedSeconds
                     )
                     LimitNotificationStore(context).apply {
                         clearPending(prompt.cycleId, prompt.packageName)
