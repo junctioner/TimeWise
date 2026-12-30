@@ -20,13 +20,10 @@ class LimitNotificationStore(context: Context) {
         !preferences.getBoolean(key(cycleId, packageName), false)
 
     @Synchronized
-    fun markReachedNotified(cycleId: String, packageName: String) {
-        check(
-            preferences.edit()
-                .putBoolean(key(cycleId, packageName), true)
-                .commit()
-        ) { "failed to persist limit notification state" }
-    }
+    fun markReachedNotified(cycleId: String, packageName: String): Boolean =
+        preferences.edit()
+            .putBoolean(key(cycleId, packageName), true)
+            .commit()
 
     @Synchronized
     fun clearReached(cycleId: String, packageName: String) {
