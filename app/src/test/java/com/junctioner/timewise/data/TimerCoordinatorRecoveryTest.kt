@@ -261,6 +261,24 @@ class TimerCoordinatorRecoveryTest {
                         effectiveFromDate = cycleId
                     )
                 )
+                database.limitRuleDao().upsert(
+                    LimitRuleEntity(
+                        packageName = "test.package",
+                        activeLimitSeconds = 1L,
+                        createdAtMs = wallNow,
+                        updatedAtMs = wallNow
+                    )
+                )
+                database.extraAuthorizationDao().insert(
+                    ExtraAuthorizationEntity(
+                        packageName = "test.package",
+                        cycleId = cycleId,
+                        dailySequence = 1,
+                        grantedDurationSeconds = 300L,
+                        remainingSeconds = 300L,
+                        grantedAtMs = wallNow
+                    )
+                )
                 val coordinator = TimerCoordinator(database, clock)
                 coordinator.onForegroundState(
                     ForegroundState("test.package", "ACTIVITY_RESUMED", wallNow)
@@ -293,6 +311,11 @@ class TimerCoordinatorRecoveryTest {
                     "INVALID sampling gaps must never contribute to daily limit statistics",
                     database.dailyStatisticDao().get(cycleId, "test.package")
                 )
+                val authorization = database.extraAuthorizationDao()
+                    .listForCycleAndPackage(cycleId, "test.package").single()
+                assertEquals(AuthorizationStatus.ACTIVE, authorization.authorizationStatus)
+                assertEquals(0L, authorization.consumedSeconds)
+                assertEquals(300L, authorization.remainingSeconds)
 
                 // Stale replayed events must not reopen the old session; only a
                 // fresh foreground confirmation may start a new one.
@@ -500,6 +523,91 @@ class TimerCoordinatorRecoveryTest {
                 assertNotNull(active)
                 assertEquals("recovery-limit.package", active?.packageName)
                 assertEquals(cycleId, active?.cycleId)
+            } finally {
+                database.close()
+            }
+        }
+    }
+
+
+    @Test
+    fun failedLimitSettlementRollsBackAndRecoveryInvalidatesUncommittedSession(): Unit {
+        runBlocking {
+            val database = TimeWiseDatabase.build(context)
+            try {
+                val zone = ZoneId.systemDefault()
+                var wallNow = LocalDate.now().atTime(12, 0).atZone(zone)
+                    .toInstant().toEpochMilli()
+                var elapsedNow = 50_000L
+                val cycleId = CycleKeys.boundaryOf(wallNow).cycleId
+                database.managedAppDao().upsert(
+                    ManagedAppEntity(
+                        packageName = "settlement-failure.package",
+                        appLabel = "Settlement failure",
+                        addedAtMs = wallNow,
+                        effectiveFromDate = cycleId
+                    )
+                )
+                database.limitRuleDao().upsert(
+                    LimitRuleEntity(
+                        packageName = "settlement-failure.package",
+                        activeLimitSeconds = 60L,
+                        createdAtMs = wallNow,
+                        updatedAtMs = wallNow
+                    )
+                )
+                val clock = object : TimerClock {
+                    override fun elapsedRealtimeMs(): Long = elapsedNow
+                    override fun wallClockMs(): Long = wallNow
+                }
+                val coordinator = TimerCoordinator(database, clock)
+                val activeState = ForegroundState(
+                    "settlement-failure.package",
+                    "ACTIVITY_RESUMED",
+                    wallNow
+                )
+                coordinator.onForegroundState(activeState)
+
+                elapsedNow += 61_000L
+                wallNow += 61_000L
+                database.openHelper.writableDatabase.execSQL(
+                    "CREATE TRIGGER fail_daily_statistic_insert BEFORE INSERT ON daily_statistics " +
+                        "BEGIN SELECT RAISE(ABORT, 'injected limit settlement failure'); END"
+                )
+                val failure = runCatching {
+                    coordinator.onForegroundState(
+                        ForegroundState(null, "NO_FOREGROUND_EVENT", wallNow)
+                    )
+                }.exceptionOrNull()
+                assertNotNull("the injected statistics failure must escape the transaction", failure)
+
+                // The session update and statistics insert share one Room transaction:
+                // the failed statistics write must roll back the session close as well.
+                val stillActive = database.usageSessionDao().getActive()
+                assertNotNull(stillActive)
+                assertNull(database.dailyStatisticDao().get(cycleId, "settlement-failure.package"))
+
+                database.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_daily_statistic_insert")
+                elapsedNow += 2_000L
+                wallNow += 2_000L
+                coordinator.onForegroundState(
+                    ForegroundState(
+                        "settlement-failure.package",
+                        "ACTIVITY_RESUMED",
+                        wallNow
+                    )
+                )
+
+                val sessions = database.usageSessionDao()
+                    .listForCycleAndPackage(cycleId, "settlement-failure.package")
+                val invalidated = sessions.single { it.sessionEndMs != null }
+                assertEquals(SessionEndReason.PROCESS_RESTART, invalidated.endReason)
+                assertEquals(SessionEndStatus.INVALID, invalidated.endStatus)
+                assertNull(database.dailyStatisticDao().get(cycleId, "settlement-failure.package"))
+                val recoveredActive = database.usageSessionDao().getActive()
+                assertNotNull(recoveredActive)
+                assertEquals("settlement-failure.package", recoveredActive?.packageName)
+                assertEquals(1, sessions.count { it.sessionEndMs == null })
             } finally {
                 database.close()
             }
