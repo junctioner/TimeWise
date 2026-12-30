@@ -14,6 +14,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import com.junctioner.timewise.timer.ActiveSegment
+import com.junctioner.timewise.timer.SessionClose
+import com.junctioner.timewise.data.SessionEndReason
+import com.junctioner.timewise.data.SessionEndStatus
+import com.junctioner.timewise.limit.LimitManager
 
 @RunWith(RobolectricTestRunner::class)
 class ManagedAppLimitPersistenceTest {
@@ -298,6 +303,120 @@ class ManagedAppLimitPersistenceTest {
                 )
             } finally {
                 database.close()
+            }
+        }
+    }
+
+    @Test
+    fun persistedAuthorizationSurvivesDatabaseReopenAndConsumesFromNewBootSession() {
+        runBlocking {
+            val now = System.currentTimeMillis()
+            val cycleId = CycleKeys.boundaryOf(now).cycleId
+            val packageName = "limit-persistence.reboot-recovery"
+            val grantBootCount = 41L
+            var grantElapsedRealtimeMs = -1L
+
+            val firstOpen = TimeWiseDatabase.build(context)
+            try {
+                ManagedAppLimitRepository.upsertManagedApp(
+                    firstOpen,
+                    ManagedAppEntity(
+                        packageName = packageName,
+                        appLabel = "Reboot recovery app",
+                        addedAtMs = now,
+                        managementStatus = ManagementStatus.ACTIVE,
+                        effectiveFromDate = cycleId
+                    ),
+                    now
+                )
+                firstOpen.limitRuleDao().upsert(
+                    LimitRuleEntity(
+                        packageName = packageName,
+                        activeLimitSeconds = 100L,
+                        createdAtMs = now,
+                        updatedAtMs = now
+                    )
+                )
+                firstOpen.dailyStatisticDao().upsert(
+                    DailyStatisticEntity(
+                        cycleId = cycleId,
+                        cycleStartMs = now - 86_400_000L,
+                        cycleEndMs = now + 86_400_000L,
+                        packageName = packageName,
+                        totalEffectiveSeconds = 100L,
+                        appliedLimitSeconds = 100L,
+                        overLimitStatus = OverLimitStatus.LIMIT_REACHED,
+                        summaryData = "{\\"extensionCount\\":0,\\"extensionConsumedSeconds\\":0}"
+                    )
+                )
+
+                ManagedAppLimitRepository.grantExtension(
+                    database = firstOpen,
+                    packageName = packageName,
+                    durationSeconds = 300L,
+                    cycleId = cycleId,
+                    nowMs = now,
+                    grantBootCount = grantBootCount
+                )
+                val stored = firstOpen.extraAuthorizationDao()
+                    .listForCycleAndPackage(cycleId, packageName).single()
+                grantElapsedRealtimeMs = stored.grantedElapsedRealtimeMs
+                assertEquals(grantBootCount, stored.grantedBootCount)
+                assertEquals(true, grantElapsedRealtimeMs > 0L)
+            } finally {
+                firstOpen.close()
+            }
+
+            // Reopening the real Room database simulates process recovery. The
+            // changed boot count below represents a subsequent device boot.
+            val reopened = TimeWiseDatabase.build(context)
+            try {
+                val restored = reopened.extraAuthorizationDao()
+                    .listForCycleAndPackage(cycleId, packageName).single()
+                assertEquals(grantElapsedRealtimeMs, restored.grantedElapsedRealtimeMs)
+                assertEquals(grantBootCount, restored.grantedBootCount)
+                assertEquals(300L, restored.remainingSeconds)
+
+                val manager = LimitManager(
+                    managedAppDao = reopened.managedAppDao(),
+                    limitRuleDao = reopened.limitRuleDao(),
+                    extraAuthorizationDao = reopened.extraAuthorizationDao(),
+                    dailyStatisticDao = reopened.dailyStatisticDao(),
+                    runInTransaction = { block -> reopened.withTransaction { block() } }
+                )
+                val sessionStartElapsedMs = grantElapsedRealtimeMs + 10_000L
+                val sessionEndElapsedMs = sessionStartElapsedMs + 150_000L
+                val close = SessionClose(
+                    segment = ActiveSegment(
+                        packageName = packageName,
+                        cycleId = cycleId,
+                        startWallMs = now,
+                        startElapsedMs = sessionStartElapsedMs,
+                        accumulatedSeconds = 0L
+                    ),
+                    endWallMs = now + 150_000L,
+                    endElapsedMs = sessionEndElapsedMs,
+                    reason = SessionEndReason.APP_SWITCH,
+                    status = SessionEndStatus.VALID,
+                    elapsedSeconds = 150L,
+                    cycleStartMs = now - 86_400_000L,
+                    cycleEndMs = now + 86_400_000L
+                )
+
+                manager.transact {
+                    manager.applyValidUsageInTransaction(
+                        close = close,
+                        currentBootCount = grantBootCount + 1L
+                    )
+                }
+
+                val settled = reopened.extraAuthorizationDao()
+                    .listForCycleAndPackage(cycleId, packageName).single()
+                assertEquals(150L, settled.consumedSeconds)
+                assertEquals(150L, settled.remainingSeconds)
+                assertEquals(OverLimitStatus.EXTENDED, manager.evaluate(packageName, cycleId)?.status)
+            } finally {
+                reopened.close()
             }
         }
     }
