@@ -348,7 +348,8 @@ class LimitManagerTest {
             cycleId = cycle,
             nowMs = 150_000L,
             grantElapsedRealtimeMs = 150_000L,
-            grantBootCount = 7L
+            grantBootCount = 7L,
+            effectiveUsedSeconds = 100L
         )
         val activeClose = SessionClose(
             segment = ActiveSegment(pkg, cycle, 1L, 10_000L),
