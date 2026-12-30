@@ -74,7 +74,7 @@ class LimitNotificationStore(context: Context) {
     }
 
     @Synchronized
-    fun latestPending(): PendingLimitReminder? =
+    fun latestPending(cycleId: String? = null): PendingLimitReminder? =
         preferences.all.entries
             .asSequence()
             .filter { it.key.startsWith(PENDING_PREFIX) && it.value is String }
@@ -93,6 +93,7 @@ class LimitNotificationStore(context: Context) {
                     null
                 }
             }
+            .filter { cycleId == null || it.cycleId == cycleId }
             .maxByOrNull { it.updatedAtMs }
 
     @Synchronized
