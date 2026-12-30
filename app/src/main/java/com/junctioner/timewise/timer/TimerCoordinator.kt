@@ -4,6 +4,9 @@ import androidx.room.withTransaction
 import com.junctioner.timewise.ForegroundState
 import com.junctioner.timewise.SystemUiPackagePolicy
 import com.junctioner.timewise.data.MonotonicBasis
+import com.junctioner.timewise.data.CycleKeys
+import com.junctioner.timewise.limit.LimitManager
+import com.junctioner.timewise.limit.LimitOutcome
 import com.junctioner.timewise.data.SessionEndReason
 import com.junctioner.timewise.data.SessionEndStatus
 import com.junctioner.timewise.data.TimeWiseDatabase
@@ -25,6 +28,13 @@ class TimerCoordinator(
     private val resetMinuteProvider: () -> Int = { TimeWiseSettingsFormat.DEFAULT_DAILY_RESET_MINUTE }
 ) {
     private val eligibilitySnapshot = LinkedHashMap<String, String>()
+    private val limitManager = LimitManager(
+        managedAppDao = database.managedAppDao(),
+        limitRuleDao = database.limitRuleDao(),
+        extraAuthorizationDao = database.extraAuthorizationDao(),
+        dailyStatisticDao = database.dailyStatisticDao(),
+        runInTransaction = { block -> database.withTransaction { block() } }
+    )
     private val engine = ForegroundTimerEngine(
         clock = clock,
         systemUiPolicy = systemUiPolicy,
@@ -78,11 +88,35 @@ class TimerCoordinator(
     }
 
     /** 处理一次前台状态更新并将会话决策落库。 */
-    suspend fun onForegroundState(state: ForegroundState) {
+    suspend fun onForegroundState(state: ForegroundState): LimitOutcome? {
         if (recoveryRequired) restore()
         refreshEligibility()
         val decisions = engine.process(state, resetHourProvider(), resetMinuteProvider())
-        return apply(decisions)
+        apply(decisions)
+        return currentLimitOutcome()
+    }
+
+    /**
+     * 当前已确认活动会话的只读限额投影。
+     *
+     * 投影使用单调时钟，不写入 daily_statistics；最终关闭时才由
+     * applyValidUsageInTransaction 正式累计，避免每 2 秒采样重复落库。
+     */
+    suspend fun currentLimitOutcome(): LimitOutcome? {
+        val snapshot = engine.activeUsageSnapshot() ?: return null
+        val segment = snapshot.segment
+        val boundary = CycleKeys.boundaryOf(
+            segment.startWallMs,
+            resetHourProvider(),
+            resetMinuteProvider()
+        )
+        return limitManager.evaluateProjectedUsage(
+            packageName = segment.packageName,
+            cycleId = segment.cycleId,
+            additionalSeconds = snapshot.elapsedSeconds,
+            cycleStartMs = boundary.cycleStartMs,
+            cycleEndMs = boundary.cycleEndMs
+        )
     }
 
     /** 监控中断（权限撤销、服务停止、用户关闭监控）时关闭当前会话为 INVALID。 */
@@ -128,6 +162,9 @@ class TimerCoordinator(
         var nextActiveSessionId = activeSessionId
         try {
             database.withTransaction {
+                // Close and settle the old cycle before applying new-cycle rules.
+                // ForegroundTimerEngine emits CycleChanged before CloseSession;
+                // persistence deliberately enforces the business transaction order.
                 for (decision in decisions.filterIsInstance<TimerDecision.CloseSession>()) {
                     val close = decision.close
                     val entity = UsageSessionEntity(
@@ -149,7 +186,11 @@ class TimerCoordinator(
                     } else {
                         database.usageSessionDao().update(entity)
                     }
+                    limitManager.applyValidUsageInTransaction(close)
                     nextActiveSessionId = null
+                }
+                for (decision in decisions.filterIsInstance<TimerDecision.CycleChanged>()) {
+                    limitManager.onCycleChangedInTransaction(decision.boundary.cycleId)
                 }
                 for (decision in decisions.filterIsInstance<TimerDecision.OpenSession>()) {
                     val segment = decision.segment
