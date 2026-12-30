@@ -194,6 +194,24 @@ class MonitoringService : Service() {
         }
         if (!store.shouldNotify(outcome.cycleId, outcome.packageName)) return
 
+        val appLabel = try {
+            val info = packageManager.getApplicationInfo(outcome.packageName, 0)
+            packageManager.getApplicationLabel(info).toString()
+        } catch (_: PackageManager.NameNotFoundException) {
+            outcome.packageName
+        }
+        if (!store.savePending(
+                cycleId = outcome.cycleId,
+                packageName = outcome.packageName,
+                appLabel = appLabel,
+                usedSeconds = outcome.evaluation.usedSeconds,
+                limitSeconds = outcome.evaluation.activeLimitSeconds,
+                nowMs = System.currentTimeMillis()
+            )
+        ) {
+            Log.w(TAG, "unable to persist pending limit reminder")
+        }
+
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -218,12 +236,6 @@ class MonitoringService : Service() {
         }
         notificationPermissionWarningLogged = false
 
-        val appLabel = try {
-            val info = packageManager.getApplicationInfo(outcome.packageName, 0)
-            packageManager.getApplicationLabel(info).toString()
-        } catch (_: PackageManager.NameNotFoundException) {
-            outcome.packageName
-        }
         val openLimitPage = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
