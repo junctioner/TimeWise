@@ -121,7 +121,7 @@ class LimitManagerTest {
     fun extensionConsumesOnlyValidForegroundBeyondNormalLimit() = runBlocking {
         manager.transact { manager.applyValidUsageInTransaction(close(100L)) }
         manager.grantExtension(pkg, 300L, cycle, 2_000L, effectiveUsedSeconds = 100L)
-        assertEquals(OverLimitStatus.WITHIN_LIMIT, manager.evaluate(pkg, cycle)?.status)
+        assertEquals(OverLimitStatus.EXTENDED, manager.evaluate(pkg, cycle)?.status)
 
         manager.transact { manager.applyValidUsageInTransaction(close(20L)) }
         val evaluation = manager.evaluate(pkg, cycle)!!
