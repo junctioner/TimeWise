@@ -14,8 +14,11 @@ import android.util.Log
  */
 class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        Log.i(TAG, "onReceive action=${intent.action}")
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
-        if (!MonitorEnabledStore.isEnabled(context)) return
+        val enabled = MonitorEnabledStore.isEnabled(context)
+        Log.i(TAG, "monitorEnabled=$enabled")
+        if (!enabled) return
         try {
             context.startForegroundService(Intent(context, MonitoringService::class.java))
         } catch (t: Throwable) {
