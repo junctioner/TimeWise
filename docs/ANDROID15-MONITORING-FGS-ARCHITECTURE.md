@@ -168,3 +168,31 @@ WorkManager 不替代每 2 秒一次的实时前台识别，也不负责维持�
 ## 9. 设计决策建议
 
 建议将 `specialUse` 作为 Android 14+ 长期监控服务的唯一首选候选，先完成商店政策适用性确认和 API 34/35 技术验证，再实施代码迁移。若该类型无法通过政策审核，则需要重新评估产品在 Android 15+ 的持续监控可行性，不能以 `dataSync`、`mediaProcessing` 或其他不匹配类型绕过限制。
+
+
+## 10. Google Play 前台服务政策风险补充
+
+Android 技术上允许声明 `specialUse`，不等于 Google Play 一定批准本产品长期运行该服务。
+
+Google Play 当前政策要求 Android 14+ 应用在 Play Console 对使用的前台服务类型进行申报，并说明：
+- 该服务是否属于应用核心、对用户有益的功能；
+- 是否由用户主动发起，且用户能够感知服务正在运行；
+- 用户能否停止服务；
+- 若服务被系统延迟或中断，对用户体验有什么负面影响；
+- 服务是否仅运行完成该项任务所需的时间；
+- 提供展示用户如何在应用中启动该功能的视频。
+
+专注时光的有利依据是：监控属于核心功能；用户明确开启；存在常驻通知和应用内状态展示；用户可主动关闭；监控结果在本机处理。但“持续监控直到用户关闭”是否满足“仅运行必要时长”以及是否被审核接受，**不能仅凭技术文档推定**。这是本方案的主要政策不确定性。
+
+政策资料：
+- https://support.google.com/googleplay/android-developer/answer/16559646
+- https://support.google.com/googleplay/android-developer/answer/13392821
+- https://developer.android.com/develop/background-work/services/fgs/service-types
+
+因此实施顺序必须是：
+1. 先形成真实的用户操作流程、通知样式、停止入口和用途说明。
+2. 对照 Play Console 当期表单，核实 `specialUse` 是否有适用申报路径。
+3. 若政策解释仍不明确，先取得政策层面的确认或准备可供审核的演示材料，不要先把该方案当作可发布架构。
+4. 若审核拒绝，暂停该类型的 Play 发布，不得通过虚报用途、选择错误 FGS 类型或加入无关权限规避审核。
+
+**结论修正：** `specialUse` 是 Android 14+ 技术候选，不是已批准的最终发布方案。平台技术验证与 Google Play 政策可接受性必须分别通过。
