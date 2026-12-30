@@ -98,19 +98,16 @@ class LimitManager(
         val existing = dailyStatisticDao.get(cycleId, packageName)
         val usedBefore = existing?.totalEffectiveSeconds ?: 0L
         val appliedLimit = existing?.appliedLimitSeconds ?: activeLimitInTransaction(packageName)
-        val delta = additionalSeconds.coerceAtLeast(0L)
-        val normalCredits = minOf(delta, (appliedLimit - usedBefore).coerceAtLeast(0L))
-        val extensionDelta = delta - normalCredits
+        val projectedUsed = usedBefore + additionalSeconds.coerceAtLeast(0L)
+        // Do not project extension consumption here: a grant may be created while
+        // the current session is already active. Without a monotonic grant baseline,
+        // applying the entire session delta would incorrectly backdate consumption.
+        // M3-D will add an explicit grant-time projection baseline.
         val authorizations = extraAuthorizationDao.listForCycleAndPackage(cycleId, packageName)
-        val consumption = LimitRules.allocateExtensionConsumption(authorizations, extensionDelta)
-        val updatedBySequence = consumption.updated.associateBy { it.dailySequence }
-        val projectedAuthorizations = authorizations.map {
-            updatedBySequence[it.dailySequence] ?: it
-        }
         val evaluation = LimitRules.evaluate(
-            usedSeconds = usedBefore + delta,
+            usedSeconds = projectedUsed,
             activeLimitSeconds = appliedLimit,
-            authorizations = projectedAuthorizations
+            authorizations = authorizations
         )
         return LimitOutcome(cycleId, packageName, evaluation)
     }
