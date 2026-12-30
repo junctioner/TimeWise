@@ -270,9 +270,9 @@ class ManagedAppLimitPersistenceTest {
                         cycleId = cycleId,
                         sessionStartMs = now - 1_800_000L,
                         monotonicBasis = MonotonicBasis(
-                            startElapsedMs = grantElapsedNow - 1_800_000L,
+                            startElapsedMs = grantElapsedNow,
                             endElapsedMs = null,
-                            accumulatedSeconds = 0L
+                            accumulatedSeconds = 1_800L
                         ).encode()
                     )
                 )
