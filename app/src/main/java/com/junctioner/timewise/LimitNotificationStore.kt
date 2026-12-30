@@ -1,13 +1,23 @@
 package com.junctioner.timewise
 
 import android.content.Context
+import org.json.JSONObject
+
+data class PendingLimitReminder(
+    val packageName: String,
+    val appLabel: String,
+    val cycleId: String,
+    val usedSeconds: Long,
+    val limitSeconds: Long,
+    val updatedAtMs: Long
+)
 
 /**
- * Durable one-shot latch for a limit-reached episode.
+ * Durable reminder state, independent of Android notification delivery.
  *
- * LIMIT_REACHED is latched across process restarts and the 2-second sample loop.
- * A later WITHIN_LIMIT or EXTENDED evaluation re-arms the next episode, allowing
- * a second reminder after an extension has been consumed.
+ * The reached latch suppresses repeated notifications from the 2-second sample
+ * loop. Pending records remain until the user opens and acknowledges the in-app
+ * reminder, so dismissing a system notification does not lose the information.
  */
 class LimitNotificationStore(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences(
@@ -17,23 +27,75 @@ class LimitNotificationStore(context: Context) {
 
     @Synchronized
     fun shouldNotify(cycleId: String, packageName: String): Boolean =
-        !preferences.getBoolean(key(cycleId, packageName), false)
+        !preferences.getBoolean(reachedKey(cycleId, packageName), false)
 
     @Synchronized
     fun markReachedNotified(cycleId: String, packageName: String): Boolean =
         preferences.edit()
-            .putBoolean(key(cycleId, packageName), true)
+            .putBoolean(reachedKey(cycleId, packageName), true)
             .commit()
 
     @Synchronized
     fun clearReached(cycleId: String, packageName: String) {
-        preferences.edit().remove(key(cycleId, packageName)).commit()
+        preferences.edit().remove(reachedKey(cycleId, packageName)).commit()
     }
 
-    private fun key(cycleId: String, packageName: String): String =
+    @Synchronized
+    fun savePending(
+        cycleId: String,
+        packageName: String,
+        appLabel: String,
+        usedSeconds: Long,
+        limitSeconds: Long,
+        nowMs: Long
+    ): Boolean {
+        val key = pendingKey(cycleId, packageName)
+        val record = JSONObject()
+            .put("packageName", packageName)
+            .put("appLabel", appLabel)
+            .put("cycleId", cycleId)
+            .put("usedSeconds", usedSeconds.coerceAtLeast(0L))
+            .put("limitSeconds", limitSeconds.coerceAtLeast(0L))
+            .put("updatedAtMs", nowMs)
+            .toString()
+        if (preferences.getString(key, null) == record) return true
+        return preferences.edit().putString(key, record).commit()
+    }
+
+    @Synchronized
+    fun latestPending(): PendingLimitReminder? =
+        preferences.all.entries
+            .asSequence()
+            .filter { it.key.startsWith(PENDING_PREFIX) && it.value is String }
+            .mapNotNull { (_, value) ->
+                try {
+                    val json = JSONObject(value as String)
+                    PendingLimitReminder(
+                        packageName = json.getString("packageName"),
+                        appLabel = json.getString("appLabel"),
+                        cycleId = json.getString("cycleId"),
+                        usedSeconds = json.getLong("usedSeconds"),
+                        limitSeconds = json.getLong("limitSeconds"),
+                        updatedAtMs = json.getLong("updatedAtMs")
+                    )
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            .maxByOrNull { it.updatedAtMs }
+
+    @Synchronized
+    fun clearPending(cycleId: String, packageName: String): Boolean =
+        preferences.edit().remove(pendingKey(cycleId, packageName)).commit()
+
+    private fun reachedKey(cycleId: String, packageName: String): String =
         "reached:$cycleId:$packageName"
+
+    private fun pendingKey(cycleId: String, packageName: String): String =
+        "$PENDING_PREFIX$cycleId:$packageName"
 
     private companion object {
         const val PREFERENCES_NAME = "timewise_limit_notifications"
+        const val PENDING_PREFIX = "pending:"
     }
 }
