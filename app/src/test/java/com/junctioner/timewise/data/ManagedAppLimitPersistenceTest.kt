@@ -243,4 +243,82 @@ class ManagedAppLimitPersistenceTest {
             }
         }
     }
+    @Test
+    fun productionRepositoryPersistsMonotonicExtensionGrantAndEnforcesDailyCount(): Unit {
+        runBlocking {
+            val database = TimeWiseDatabase.build(context)
+            try {
+                val now = LocalDate.now().atTime(12, 0)
+                    .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                val cycleId = CycleKeys.boundaryOf(now).cycleId
+                val packageName = "limit-persistence.extension"
+                ManagedAppLimitRepository.upsertManagedApp(
+                    database,
+                    ManagedAppEntity(
+                        packageName = packageName,
+                        appLabel = "Extension app",
+                        addedAtMs = now,
+                        managementStatus = ManagementStatus.ACTIVE,
+                        effectiveFromDate = cycleId
+                    ),
+                    now
+                )
+
+                val initial = ManagedAppLimitRepository.extensionAvailability(
+                    database, packageName, cycleId
+                )
+                assertEquals(0, initial.grantedCount)
+                assertEquals(2, initial.remainingGrants)
+
+                ManagedAppLimitRepository.grantExtension(
+                    database = database,
+                    packageName = packageName,
+                    durationSeconds = 300L,
+                    cycleId = cycleId,
+                    nowMs = now,
+                    grantElapsedRealtimeMs = 12_345L,
+                    grantBootCount = 4L
+                )
+                val first = database.extraAuthorizationDao()
+                    .listForCycleAndPackage(cycleId, packageName).single()
+                assertEquals(12_345L, first.grantedElapsedRealtimeMs)
+                assertEquals(4L, first.grantedBootCount)
+
+                ManagedAppLimitRepository.grantExtension(
+                    database = database,
+                    packageName = packageName,
+                    durationSeconds = 600L,
+                    cycleId = cycleId,
+                    nowMs = now + 1L,
+                    grantElapsedRealtimeMs = 12_346L,
+                    grantBootCount = 4L
+                )
+                val availability = ManagedAppLimitRepository.extensionAvailability(
+                    database, packageName, cycleId
+                )
+                assertEquals(2, availability.grantedCount)
+                assertEquals(0, availability.remainingGrants)
+                assertEquals(900L, availability.remainingActiveSeconds)
+
+                var rejectedThird = false
+                try {
+                    ManagedAppLimitRepository.grantExtension(
+                        database = database,
+                        packageName = packageName,
+                        durationSeconds = 300L,
+                        cycleId = cycleId,
+                        nowMs = now + 2L,
+                        grantElapsedRealtimeMs = 12_347L,
+                        grantBootCount = 4L
+                    )
+                } catch (_: IllegalArgumentException) {
+                    rejectedThird = true
+                }
+                assertEquals(true, rejectedThird)
+            } finally {
+                database.close()
+            }
+        }
+    }
+
 }
