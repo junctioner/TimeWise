@@ -178,6 +178,7 @@ private fun LimitReachedScreen(
         mutableStateOf<ManagedAppLimitRepository.ExtensionAvailability?>(null)
     }
     var extensionBusy by remember { mutableStateOf(false) }
+    var availabilityLoadFailed by remember { mutableStateOf(false) }
     var extensionMessage by remember { mutableStateOf<String?>(null) }
     var extensionGranted by remember { mutableStateOf(false) }
 
@@ -185,16 +186,26 @@ private fun LimitReachedScreen(
         onDispose { database.close() }
     }
 
-    LaunchedEffect(database, prompt.packageName, prompt.cycleId) {
-        availability = runCatching {
-            withContext(Dispatchers.IO) {
-                ManagedAppLimitRepository.extensionAvailability(
-                    database = database,
-                    packageName = prompt.packageName,
-                    cycleId = prompt.cycleId
-                )
+    fun refreshAvailability() {
+        scope.launch {
+            availability = null
+            availabilityLoadFailed = false
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    ManagedAppLimitRepository.extensionAvailability(
+                        database = database,
+                        packageName = prompt.packageName,
+                        cycleId = prompt.cycleId
+                    )
+                }
             }
-        }.getOrNull()
+            availability = result.getOrNull()
+            availabilityLoadFailed = result.isFailure
+        }
+    }
+
+    LaunchedEffect(database, prompt.packageName, prompt.cycleId) {
+        refreshAvailability()
     }
 
     fun grantExtension(durationSeconds: Long) {
@@ -239,7 +250,13 @@ private fun LimitReachedScreen(
                 extensionMessage = "已授权延长 " + (durationSeconds / 60L) +
                     " 分钟。只在该应用处于有效前台时消耗。"
             } catch (t: Throwable) {
-                extensionMessage = t.message ?: "申请延长失败，请稍后重试。"
+                val detail = t.message.orEmpty()
+                extensionMessage = if (detail.contains("daily limit must be reached", ignoreCase = true)) {
+                    "已结算的使用记录尚未达到限额。请等待监控完成当前会话结算，再重新申请；未结算时不会创建授权。"
+                } else {
+                    t.message ?: "申请延长失败，请稍后重试。"
+                }
+                refreshAvailability()
             } finally {
                 extensionBusy = false
             }
@@ -282,6 +299,13 @@ private fun LimitReachedScreen(
         )
         Spacer(Modifier.height(16.dp))
         when {
+            availability == null && availabilityLoadFailed -> {
+                Text("暂时无法读取今日延长授权状态。", style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(
+                    enabled = !extensionBusy,
+                    onClick = { refreshAvailability() }
+                ) { Text("重新读取授权状态") }
+            }
             availability == null -> Text("正在读取今日延长授权状态…", style = MaterialTheme.typography.bodySmall)
             else -> {
                 Text(
