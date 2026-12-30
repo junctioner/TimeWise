@@ -35,3 +35,10 @@ sealed class TimerDecision {
     data class CycleChanged(val fromCycleId: String, val boundary: CycleBoundary) : TimerDecision()
     object None : TimerDecision()
 }
+
+
+/** 当前活动会话基于单调时钟的只读使用量快照，不代表已持久化结算。 */
+data class ActiveUsageSnapshot(
+    val segment: ActiveSegment,
+    val elapsedSeconds: Long
+)
