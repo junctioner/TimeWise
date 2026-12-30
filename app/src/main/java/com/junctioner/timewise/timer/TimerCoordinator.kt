@@ -4,7 +4,6 @@ import androidx.room.withTransaction
 import com.junctioner.timewise.ForegroundState
 import com.junctioner.timewise.SystemUiPackagePolicy
 import com.junctioner.timewise.data.MonotonicBasis
-import com.junctioner.timewise.data.CycleKeys
 import com.junctioner.timewise.limit.LimitManager
 import com.junctioner.timewise.limit.LimitOutcome
 import com.junctioner.timewise.data.SessionEndReason
@@ -105,17 +104,10 @@ class TimerCoordinator(
     suspend fun currentLimitOutcome(): LimitOutcome? {
         val snapshot = engine.activeUsageSnapshot() ?: return null
         val segment = snapshot.segment
-        val boundary = CycleKeys.boundaryOf(
-            segment.startWallMs,
-            resetHourProvider(),
-            resetMinuteProvider()
-        )
         return limitManager.evaluateProjectedUsage(
             packageName = segment.packageName,
             cycleId = segment.cycleId,
-            additionalSeconds = snapshot.elapsedSeconds,
-            cycleStartMs = boundary.cycleStartMs,
-            cycleEndMs = boundary.cycleEndMs
+            additionalSeconds = snapshot.elapsedSeconds
         )
     }
 
