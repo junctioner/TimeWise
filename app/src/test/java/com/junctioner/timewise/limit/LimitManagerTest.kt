@@ -119,11 +119,11 @@ class LimitManagerTest {
 
     @Test
     fun extensionConsumesOnlyValidForegroundBeyondNormalLimit() = runBlocking {
-        manager.transact { manager.applyValidUsageInTransaction(close(60L)) }
+        manager.transact { manager.applyValidUsageInTransaction(close(100L)) }
         manager.grantExtension(pkg, 300L, cycle, 2_000L, effectiveUsedSeconds = 100L)
         assertEquals(OverLimitStatus.WITHIN_LIMIT, manager.evaluate(pkg, cycle)?.status)
 
-        manager.transact { manager.applyValidUsageInTransaction(close(60L)) }
+        manager.transact { manager.applyValidUsageInTransaction(close(20L)) }
         val evaluation = manager.evaluate(pkg, cycle)!!
         assertEquals(120L, evaluation.usedSeconds)
         assertEquals(OverLimitStatus.EXTENDED, evaluation.status)
@@ -158,7 +158,7 @@ class LimitManagerTest {
         }
         assertTrue(rejectedInvalidDuration)
 
-        val first = manager.grantExtension(pkg, 300L, cycle, 2_000L)
+        val first = manager.grantExtension(pkg, 300L, cycle, 2_000L, effectiveUsedSeconds = 100L)
         val second = manager.grantExtension(pkg, 600L, cycle, 3_000L, effectiveUsedSeconds = 100L)
         assertEquals(1, first.dailySequence)
         assertEquals(2, second.dailySequence)
@@ -177,7 +177,7 @@ class LimitManagerTest {
     @Test
     fun extensionStateRecoversFromPersistentDaoAfterRestart() = runBlocking {
         manager.transact { manager.applyValidUsageInTransaction(close(100L)) }
-        manager.grantExtension(pkg, 300L, cycle, 2_000L)
+        manager.grantExtension(pkg, 300L, cycle, 2_000L, effectiveUsedSeconds = 100L)
         manager.transact { manager.applyValidUsageInTransaction(close(45L)) }
 
         val restarted = LimitManager(
@@ -198,7 +198,7 @@ class LimitManagerTest {
         )
         limitRuleDao.upsert(pending)
         manager.transact { manager.applyValidUsageInTransaction(close(120L)) }
-        manager.grantExtension(pkg, 300L, cycle, 2_000L)
+        manager.grantExtension(pkg, 300L, cycle, 2_000L, effectiveUsedSeconds = 100L)
         manager.transact { manager.applyValidUsageInTransaction(close(50L)) }
         assertEquals(250L, manager.evaluate(pkg, cycle)?.remainingExtensionSeconds)
 
@@ -218,7 +218,7 @@ class LimitManagerTest {
         manager.transact { manager.applyValidUsageInTransaction(close(150L)) }
         assertEquals(OverLimitStatus.LIMIT_REACHED, manager.evaluate(pkg, cycle)?.status)
 
-        manager.grantExtension(pkg, 300L, cycle, 2_000L)
+        manager.grantExtension(pkg, 300L, cycle, 2_000L, effectiveUsedSeconds = 100L)
         val evaluation = manager.evaluate(pkg, cycle)!!
         assertEquals(OverLimitStatus.EXTENDED, evaluation.status)
         assertEquals(0L, evaluation.consumedExtensionSeconds)
