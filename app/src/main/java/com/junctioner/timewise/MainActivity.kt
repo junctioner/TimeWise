@@ -21,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.junctioner.timewise.data.BootCount
 import com.junctioner.timewise.data.LimitRuleEntity
 import com.junctioner.timewise.data.ManagedAppLimitRepository
 import com.junctioner.timewise.data.ManagedAppEntity
@@ -214,7 +215,8 @@ private fun LimitReachedScreen(
                         durationSeconds = durationSeconds,
                         cycleId = prompt.cycleId,
                         nowMs = nowMs,
-                        grantElapsedRealtimeMs = grantElapsedMs
+                        grantElapsedRealtimeMs = grantElapsedMs,
+                        grantBootCount = BootCount.current(context)
                     )
                     LimitNotificationStore(context).apply {
                         clearPending(prompt.cycleId, prompt.packageName)
