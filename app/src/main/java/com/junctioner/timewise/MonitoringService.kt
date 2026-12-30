@@ -205,9 +205,13 @@ class MonitoringService : Service() {
         }
 
         val manager = getSystemService(NotificationManager::class.java)
-        if (!manager.areNotificationsEnabled()) {
+        val limitChannel = manager.getNotificationChannel(LIMIT_CHANNEL_ID)
+        if (!manager.areNotificationsEnabled() ||
+            limitChannel == null ||
+            limitChannel.importance == NotificationManager.IMPORTANCE_NONE
+        ) {
             if (!notificationPermissionWarningLogged) {
-                Log.w(TAG, "limit reached but app notifications are disabled")
+                Log.w(TAG, "limit reached but app or limit notification channel is disabled")
                 notificationPermissionWarningLogged = true
             }
             return
