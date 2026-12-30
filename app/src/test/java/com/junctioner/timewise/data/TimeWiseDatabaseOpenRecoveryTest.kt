@@ -103,8 +103,7 @@ class TimeWiseDatabaseOpenRecoveryTest {
         }
     }
 
-    @Test
-    fun roomOpensVersionOneSchemaThroughMigrationAndPreservesAuthorization(): Unit {
+    private fun createVersionOneDatabase(vararg extraIndexSql: String) {
         val databaseName = TimeWiseDatabase.DATABASE_NAME
         val schemaText = javaClass.classLoader!!
             .getResourceAsStream("com.junctioner.timewise.data.TimeWiseDatabase/1.json")!!
@@ -139,6 +138,9 @@ class TimeWiseDatabaseOpenRecoveryTest {
                                 "authorization_status) " +
                                 "VALUES(1, 'legacy.package', '2026-12-28', 1, 300, 45, 255, 123456, 'ACTIVE')"
                         )
+                        for (sql in extraIndexSql) {
+                            db.execSQL(sql)
+                        }
                         val setupQueries = databaseSchema.getJSONArray("setupQueries")
                         for (i in 0 until setupQueries.length()) {
                             db.execSQL(setupQueries.getString(i))
@@ -151,6 +153,11 @@ class TimeWiseDatabaseOpenRecoveryTest {
         )
         helper.writableDatabase
         helper.close()
+    }
+
+    @Test
+    fun roomOpensVersionOneSchemaThroughMigrationAndPreservesAuthorization(): Unit {
+        createVersionOneDatabase()
 
         val migrated = TimeWiseDatabase.build(context)
         try {
@@ -173,7 +180,41 @@ class TimeWiseDatabaseOpenRecoveryTest {
             assertEquals("Legacy app", runBlocking { migrated.managedAppDao().get("legacy.package") }!!.appLabel)
         } finally {
             migrated.close()
-            context.deleteDatabase(databaseName)
+            context.deleteDatabase(TimeWiseDatabase.DATABASE_NAME)
+        }
+    }
+
+    @Test
+    fun roomMigratesVersionOneDatabaseWithLegacyCallbackIndices(): Unit {
+        createVersionOneDatabase(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_sessions_single_active " +
+                "ON usage_sessions((session_end_ms IS NULL)) WHERE session_end_ms IS NULL",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_sessions_active ON usage_sessions(session_end_ms)"
+        )
+
+        val migrated = TimeWiseDatabase.build(context)
+        try {
+            val legacy = runBlocking {
+                migrated.extraAuthorizationDao().listForCycleAndPackage("2026-12-28", "legacy.package").single()
+            }
+            assertEquals(-1L, legacy.grantedElapsedRealtimeMs)
+            assertEquals(-1L, legacy.grantedBootCount)
+
+            val firstActive = UsageSessionEntity(
+                packageName = "legacy.package",
+                cycleId = "2026-12-28",
+                sessionStartMs = 1_000L,
+                monotonicBasis = MonotonicBasis(1_000L, null, 0L).encode()
+            )
+            runBlocking { migrated.usageSessionDao().insert(firstActive) }
+            assertThrows(android.database.sqlite.SQLiteConstraintException::class.java) {
+                runBlocking {
+                    migrated.usageSessionDao().insert(firstActive.copy(sessionStartMs = 2_000L))
+                }
+            }
+        } finally {
+            migrated.close()
+            context.deleteDatabase(TimeWiseDatabase.DATABASE_NAME)
         }
     }
 }

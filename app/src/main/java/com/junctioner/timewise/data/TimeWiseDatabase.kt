@@ -58,6 +58,12 @@ abstract class TimeWiseDatabase : RoomDatabase() {
          */
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
+                // Older builds installed the partial unique index through SCHEMA_CALLBACK.onOpen,
+                // so it is not part of the exported 1.json schema. Room's post-migration
+                // validation rejects unexpected indices; drop both legacy names here and let
+                // SCHEMA_CALLBACK.onOpen reinstall the current invariant afterwards.
+                db.execSQL("DROP INDEX IF EXISTS idx_usage_sessions_single_active")
+                db.execSQL("DROP INDEX IF EXISTS idx_usage_sessions_active")
                 db.execSQL(
                     "ALTER TABLE extra_authorizations ADD COLUMN granted_elapsed_realtime_ms " +
                         "INTEGER NOT NULL DEFAULT -1"
