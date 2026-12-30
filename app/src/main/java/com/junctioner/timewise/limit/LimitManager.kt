@@ -44,7 +44,7 @@ class LimitManager(
      * 结算一段有效前台使用：先填正常额度，超出部分按序从 ACTIVE 授权扣除；
      * 同步更新每日统计的超时状态与延长汇总。调用方须在事务中。
      */
-    suspend fun applyValidUsageInTransaction(close: SessionClose): LimitEvaluation {
+    suspend fun applyValidUsageInTransaction(\n        close: SessionClose,\n        currentBootCount: Long = -1L\n    ): LimitEvaluation {
         if (close.status != SessionEndStatus.VALID) {
             return evaluate(close.segment.packageName, close.segment.cycleId)
                 ?: LimitRules.evaluate(0L, activeLimitInTransaction(close.segment.packageName), emptyList())
@@ -68,7 +68,8 @@ class LimitManager(
             authorizations = authorizations,
             sessionStartElapsedMs = close.segment.startElapsedMs,
             sessionEndElapsedMs = close.endElapsedMs,
-            overageStartElapsedMs = overageStartElapsedMs
+            overageStartElapsedMs = overageStartElapsedMs,
+            currentBootCount = currentBootCount
         )
         consumption.updated.forEach { extraAuthorizationDao.update(it) }
 
@@ -101,7 +102,8 @@ class LimitManager(
         additionalSeconds: Long,
         sessionStartElapsedMs: Long,
         sessionEndElapsedMs: Long,
-        accumulatedSeconds: Long
+        accumulatedSeconds: Long,
+        currentBootCount: Long
     ): LimitOutcome? {
         val app = managedAppDao.get(packageName) ?: return null
         if (app.managementStatus != ManagementStatus.ACTIVE || app.effectiveFromDate > cycleId) {
@@ -123,7 +125,8 @@ class LimitManager(
                 accumulatedSeconds = accumulatedSeconds,
                 usedBefore = usedBefore,
                 activeLimitSeconds = appliedLimit
-            )
+            ),
+            currentBootCount = currentBootCount
         ).let { consumption ->
             val updatedBySequence = consumption.updated.associateBy { it.dailySequence }
             authorizations.map { updatedBySequence[it.dailySequence] ?: it }
@@ -142,7 +145,8 @@ class LimitManager(
         durationSeconds: Long,
         cycleId: String,
         nowMs: Long,
-        grantElapsedRealtimeMs: Long = -1L
+        grantElapsedRealtimeMs: Long = -1L,
+        grantBootCount: Long = -1L
     ): ExtraAuthorizationEntity {
         require(LimitRules.isAllowedExtensionDuration(durationSeconds)) {
             "extension duration must be 300 or 600 seconds: $durationSeconds"
@@ -167,6 +171,7 @@ class LimitManager(
                 remainingSeconds = durationSeconds,
                 grantedAtMs = nowMs,
                 grantedElapsedRealtimeMs = grantElapsedRealtimeMs,
+                grantedBootCount = grantBootCount,
                 authorizationStatus = AuthorizationStatus.ACTIVE
             )
             val id = extraAuthorizationDao.insert(entity)
