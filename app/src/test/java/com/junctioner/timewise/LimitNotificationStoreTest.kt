@@ -92,6 +92,34 @@ class LimitNotificationStoreTest {
     }
 
     @Test
+    fun successfulExtensionClearsPendingReminderAndReachedLatchTogether() {
+        store.savePending(
+            cycleId = "2026-12-30",
+            packageName = "sample.package",
+            appLabel = "Sample",
+            usedSeconds = 1800L,
+            limitSeconds = 1800L,
+            nowMs = 1000L
+        )
+        store.markReachedNotified("2026-12-30", "sample.package")
+        store.savePending(
+            cycleId = "2026-12-30",
+            packageName = "other.package",
+            appLabel = "Other",
+            usedSeconds = 1800L,
+            limitSeconds = 1800L,
+            nowMs = 2000L
+        )
+        store.markReachedNotified("2026-12-30", "other.package")
+
+        assertTrue(store.clearForExtension("2026-12-30", "sample.package"))
+
+        assertTrue(store.latestPending()?.packageName == "other.package")
+        assertTrue(store.shouldNotify("2026-12-30", "sample.package"))
+        assertFalse(store.shouldNotify("2026-12-30", "other.package"))
+    }
+
+    @Test
     fun previousCyclePendingReminderIsNotRestored() {
         store.savePending("2026-12-29", "old.package", "Old", 1900L, 1800L, 1000L)
         store.savePending("2026-12-30", "today.package", "Today", 1900L, 1800L, 2000L)
