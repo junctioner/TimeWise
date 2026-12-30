@@ -90,8 +90,12 @@ class TimerCoordinator(
     suspend fun onForegroundState(state: ForegroundState): LimitOutcome? {
         if (recoveryRequired) restore()
         refreshEligibility()
+        val hadCycleBaseline = engine.cycleId != null
         val decisions = engine.process(state, resetHourProvider(), resetMinuteProvider())
-        apply(decisions)
+        // After process/service recovery the engine has no previous cycle to compare.
+        // Still apply rules due for the first confirmed cycle before opening a session.
+        val initialCycleId = if (hadCycleBaseline) null else engine.cycleId
+        apply(decisions, initialCycleId)
         return currentLimitOutcome()
     }
 
@@ -149,8 +153,8 @@ class TimerCoordinator(
         }
     }
 
-    private suspend fun apply(decisions: List<TimerDecision>) {
-        if (decisions.isEmpty()) return
+    private suspend fun apply(decisions: List<TimerDecision>, initialCycleId: String? = null) {
+        if (decisions.isEmpty() && initialCycleId == null) return
         var nextActiveSessionId = activeSessionId
         try {
             database.withTransaction {
@@ -181,8 +185,12 @@ class TimerCoordinator(
                     limitManager.applyValidUsageInTransaction(close)
                     nextActiveSessionId = null
                 }
-                for (decision in decisions.filterIsInstance<TimerDecision.CycleChanged>()) {
+                val cycleChanges = decisions.filterIsInstance<TimerDecision.CycleChanged>()
+                for (decision in cycleChanges) {
                     limitManager.onCycleChangedInTransaction(decision.boundary.cycleId)
+                }
+                if (initialCycleId != null && cycleChanges.isEmpty()) {
+                    limitManager.onCycleChangedInTransaction(initialCycleId)
                 }
                 for (decision in decisions.filterIsInstance<TimerDecision.OpenSession>()) {
                     val segment = decision.segment
