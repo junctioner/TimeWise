@@ -442,4 +442,57 @@ class TimerCoordinatorRecoveryTest {
         }
     }
 
+    @Test
+    fun firstSampleAfterProcessRecoveryAppliesDueLimitRuleBeforeOpeningSession(): Unit {
+        runBlocking {
+            val database = TimeWiseDatabase.build(context)
+            try {
+                val zone = ZoneId.systemDefault()
+                val today = LocalDate.now()
+                val wallNow = today.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+                val cycleId = today.toString()
+                database.managedAppDao().upsert(
+                    ManagedAppEntity(
+                        packageName = "recovery-limit.package",
+                        appLabel = "Recovery Limit",
+                        addedAtMs = wallNow,
+                        effectiveFromDate = cycleId
+                    )
+                )
+                database.limitRuleDao().upsert(
+                    LimitRuleEntity(
+                        packageName = "recovery-limit.package",
+                        activeLimitSeconds = 60L,
+                        pendingLimitSeconds = 120L,
+                        pendingEffectiveDate = cycleId,
+                        createdAtMs = wallNow - 86_400_000L,
+                        updatedAtMs = wallNow - 86_400_000L
+                    )
+                )
+                val clock = object : TimerClock {
+                    override fun elapsedRealtimeMs(): Long = 50_000L
+                    override fun wallClockMs(): Long = wallNow
+                }
+                val coordinator = TimerCoordinator(database, clock)
+
+                // Simulate a fresh process: there is no in-memory previous cycle baseline.
+                coordinator.restore()
+                coordinator.onForegroundState(
+                    ForegroundState("recovery-limit.package", "ACTIVITY_RESUMED", wallNow)
+                )
+
+                val rule = database.limitRuleDao().get("recovery-limit.package")
+                assertEquals(120L, rule?.activeLimitSeconds)
+                assertNull(rule?.pendingLimitSeconds)
+                assertNull(rule?.pendingEffectiveDate)
+                val active = database.usageSessionDao().getActive()
+                assertNotNull(active)
+                assertEquals("recovery-limit.package", active?.packageName)
+                assertEquals(cycleId, active?.cycleId)
+            } finally {
+                database.close()
+            }
+        }
+    }
+
 }
