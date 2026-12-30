@@ -149,7 +149,8 @@ class LimitManager(
         cycleId: String,
         nowMs: Long,
         grantElapsedRealtimeMs: Long = -1L,
-        grantBootCount: Long = -1L
+        grantBootCount: Long = -1L,
+        effectiveUsedSeconds: Long
     ): ExtraAuthorizationEntity {
         require(LimitRules.isAllowedExtensionDuration(durationSeconds)) {
             "extension duration must be 300 or 600 seconds: $durationSeconds"
@@ -163,6 +164,10 @@ class LimitManager(
                 ?: throw IllegalArgumentException("not a managed app: $packageName")
             require(app.managementStatus == ManagementStatus.ACTIVE && app.effectiveFromDate <= cycleId) {
                 "managed app not effective in cycle: $packageName / $cycleId"
+            }
+            val activeLimit = activeLimitInTransaction(packageName)
+            require(effectiveUsedSeconds >= activeLimit) {
+                "daily limit must be reached before granting an extension"
             }
             val count = extraAuthorizationDao.countForCycleAndPackage(cycleId, packageName)
             require(count < LimitRules.MAX_EXTENSIONS_PER_CYCLE) {
