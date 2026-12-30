@@ -38,9 +38,9 @@ object MonitorEnabledStore {
     fun isEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_ENABLED, true)
 
-    fun setEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
-    }
+    /** Commit synchronously so a service/receiver cannot observe a stale enabled flag. */
+    fun setEnabled(context: Context, enabled: Boolean): Boolean =
+        prefs(context).edit().putBoolean(KEY_ENABLED, enabled).commit()
 }
 
 data class MonitorHealthSnapshot(
@@ -114,6 +114,8 @@ object MonitorHealthStore {
 fun MonitorHealthPanel(context: Context, refreshKey: Int) {
     var snapshot by remember { mutableStateOf(MonitorHealthStore.snapshot(context)) }
     var enabled by remember { mutableStateOf(MonitorEnabledStore.isEnabled(context)) }
+    var showDisableConfirmation by remember { mutableStateOf(false) }
+    var controlError by remember { mutableStateOf<String?>(null) }
     var now by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
     val formatter = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()) }
 
@@ -168,18 +170,29 @@ fun MonitorHealthPanel(context: Context, refreshKey: Int) {
                     style = MaterialTheme.typography.bodySmall
                 )
             }
+            controlError?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = {
                     if (enabled) {
-                        MonitorEnabledStore.setEnabled(context, false)
-                        context.stopService(Intent(context, MonitoringService::class.java))
+                        showDisableConfirmation = true
                     } else {
-                        MonitorEnabledStore.setEnabled(context, true)
-                        context.startForegroundService(Intent(context, MonitoringService::class.java))
+                        controlError = null
+                        if (MonitorEnabledStore.setEnabled(context, true)) {
+                            try {
+                                context.startForegroundService(Intent(context, MonitoringService::class.java))
+                                enabled = true
+                            } catch (t: Throwable) {
+                                MonitorEnabledStore.setEnabled(context, false)
+                                controlError = "恢复监控失败：${t.message ?: t.javaClass.simpleName}"
+                            }
+                        } else {
+                            controlError = "无法保存监控开关状态，请重试"
+                        }
                     }
-                    enabled = !enabled
                 }) {
-                    Text(if (enabled) "停止监控" else "恢复监控")
+                    Text(if (enabled) "关闭监控与限制" else "重新开启监控与限制")
                 }
                 OutlinedButton(onClick = {
                     val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
@@ -197,6 +210,32 @@ fun MonitorHealthPanel(context: Context, refreshKey: Int) {
                 "华为设备可在「设置 > 电池 > 应用启动管理」中找到专注时光，关闭自动管理并允许自启动、关联启动和后台活动（若系统提供这些选项）。PCT-AL10（Android 10 / API 29）实测有效：关闭后前台服务进程 150 秒未被冻结；不同系统版本菜单名称可能不同，其他设备仍待验证。应用启动管理需手动进入，受系统限制无法由本应用直接跳转；上方按钮仅打开电池优化设置。",
                 style = MaterialTheme.typography.bodySmall
             )
+            if (showDisableConfirmation) {
+                AlertDialog(
+                    onDismissRequest = { showDisableConfirmation = false },
+                    title = { Text("关闭监控与限制？") },
+                    text = {
+                        Text(
+                            "关闭后，专注时光将停止前台应用监控和每日限额提醒/限制；关闭期间不记录、不补算使用时长。之后只有你主动重新开启，监控才会恢复。"
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            controlError = null
+                            if (MonitorEnabledStore.setEnabled(context, false)) {
+                                showDisableConfirmation = false
+                                enabled = false
+                                context.stopService(Intent(context, MonitoringService::class.java))
+                            } else {
+                                controlError = "无法保存关闭状态，监控仍保持开启"
+                            }
+                        }) { Text("确认关闭") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showDisableConfirmation = false }) { Text("取消") }
+                    }
+                )
+            }
         }
     }
 }
