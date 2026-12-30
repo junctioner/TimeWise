@@ -1,7 +1,7 @@
 package com.junctioner.timewise.data
 
 import androidx.room.withTransaction
-import com.junctioner.timewise.data.AuthorizationStatus\nimport com.junctioner.timewise.limit.LimitManager
+import com.junctioner.timewise.limit.LimitManager
 import com.junctioner.timewise.limit.LimitRules
 
 /**
@@ -29,7 +29,7 @@ object ManagedAppLimitRepository {
             grantedCount = authorizations.size,
             remainingGrants = (LimitRules.MAX_EXTENSIONS_PER_CYCLE - authorizations.size).coerceAtLeast(0),
             remainingActiveSeconds = authorizations
-                .filter { it.authorizationStatus == AuthorizationStatus.ACTIVE } // replaced below
+                .filter { it.authorizationStatus == AuthorizationStatus.ACTIVE }
                 .sumOf { it.remainingSeconds }
         )
     }
