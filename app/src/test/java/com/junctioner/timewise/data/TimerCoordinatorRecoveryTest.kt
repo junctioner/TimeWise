@@ -614,4 +614,75 @@ class TimerCoordinatorRecoveryTest {
         }
     }
 
+
+    @Test
+    fun newlyManagedAppLimitBecomesEligibleOnNextCycleWithoutReadding(): Unit {
+        runBlocking {
+            val database = TimeWiseDatabase.build(context)
+            try {
+                val zone = ZoneId.systemDefault()
+                val today = LocalDate.now()
+                var wallNow = today.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+                var elapsedNow = 100_000L
+                val todayCycleId = CycleKeys.boundaryOf(wallNow).cycleId
+                val tomorrowCycleId = CycleKeys.nextLocalDate(todayCycleId)
+                val tomorrowWall = LocalDate.parse(tomorrowCycleId).atTime(12, 0)
+                    .atZone(zone).toInstant().toEpochMilli()
+                val packageName = "next-day-limit.package"
+
+                ManagedAppLimitRepository.upsertManagedApp(
+                    database = database,
+                    app = ManagedAppEntity(
+                        packageName = packageName,
+                        appLabel = "Next-day limit",
+                        addedAtMs = wallNow,
+                        managementStatus = ManagementStatus.ACTIVE,
+                        effectiveFromDate = tomorrowCycleId
+                    ),
+                    nowMs = wallNow
+                )
+                assertEquals(
+                    1800L,
+                    database.limitRuleDao().get(packageName)?.activeLimitSeconds
+                )
+
+                val clock = object : TimerClock {
+                    override fun elapsedRealtimeMs(): Long = elapsedNow
+                    override fun wallClockMs(): Long = wallNow
+                }
+                val coordinator = TimerCoordinator(database, clock)
+
+                val todayOutcome = coordinator.onForegroundState(
+                    ForegroundState(packageName, "ACTIVITY_RESUMED", wallNow)
+                )
+                assertNull("the add day must not create a usage session", database.usageSessionDao().getActive())
+                assertNull("the add day must not create a limit outcome", todayOutcome)
+                assertNull(database.dailyStatisticDao().get(todayCycleId, packageName))
+
+                // Advance both clocks to the next local cycle while the same app
+                // remains foreground; no remove/re-add or manual refresh is involved.
+                elapsedNow += tomorrowWall - wallNow
+                wallNow = tomorrowWall
+                val tomorrowOutcome = coordinator.onForegroundState(
+                    ForegroundState(packageName, "ACTIVITY_RESUMED", wallNow)
+                )
+
+                val active = database.usageSessionDao().getActive()
+                assertNotNull("the first next-cycle sample must open the session", active)
+                assertEquals(packageName, active?.packageName)
+                assertEquals(tomorrowCycleId, active?.cycleId)
+                assertNotNull("the limit engine must evaluate the newly eligible app", tomorrowOutcome)
+                assertEquals(0L, tomorrowOutcome?.evaluation?.usedSeconds)
+                assertEquals(1800L, tomorrowOutcome?.evaluation?.activeLimitSeconds)
+                assertEquals(OverLimitStatus.WITHIN_LIMIT, tomorrowOutcome?.evaluation?.status)
+                assertNull(
+                    "the active projection must not be persisted before session close",
+                    database.dailyStatisticDao().get(tomorrowCycleId, packageName)
+                )
+            } finally {
+                database.close()
+            }
+        }
+    }
+
 }

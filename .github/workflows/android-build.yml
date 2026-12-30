@@ -6,10 +6,12 @@ on:
       - main
       - fix/m1-history-on-main-20261228
       - 'feature/m2-*'
+      - 'feature/m3-*'
   pull_request:
     branches:
       - main
       - 'feature/m2-*'
+      - 'feature/m3-*'
 
 permissions:
   contents: read

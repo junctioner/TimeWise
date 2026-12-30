@@ -25,6 +25,14 @@ object LimitRules {
     fun isAllowedExtensionDuration(seconds: Long): Boolean =
         seconds == EXTENSION_5_MINUTES_SECONDS || seconds == EXTENSION_10_MINUTES_SECONDS
 
+    /** 新受控应用的初始每日额度（PRD 2.1.4）。 */
+    fun defaultRule(packageName: String, nowMs: Long): LimitRuleEntity = LimitRuleEntity(
+        packageName = packageName,
+        activeLimitSeconds = DEFAULT_ACTIVE_LIMIT_SECONDS,
+        createdAtMs = nowMs,
+        updatedAtMs = nowMs
+    )
+
     /** 计划一次限额修改：当前生效规则不变，次日待生效规则覆盖为本次值。 */
     fun scheduleLimitChange(
         existing: LimitRuleEntity?,
