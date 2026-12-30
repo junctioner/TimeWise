@@ -1,7 +1,8 @@
 package com.junctioner.timewise.data
 
 import android.database.sqlite.SQLiteConstraintException
-import android.database.sqlite.SQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -103,25 +104,34 @@ class TimeWiseDatabaseOpenRecoveryTest {
 
     @Test
     fun migrationOneToTwoPreservesExistingAuthorizationsAndAddsUnknownMonotonicBaseline(): Unit {
-        val raw = SQLiteDatabase.create(null)
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name("timewise-migration-test.db")
+                .callback(object : SupportSQLiteOpenHelper.Callback(1) {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        db.execSQL(
+                            "CREATE TABLE extra_authorizations (" +
+                                "authorization_id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                                "package_name TEXT NOT NULL, cycle_id TEXT NOT NULL, daily_sequence INTEGER NOT NULL, " +
+                                "granted_duration_seconds INTEGER NOT NULL, consumed_seconds INTEGER NOT NULL, " +
+                                "remaining_seconds INTEGER NOT NULL, granted_at_ms INTEGER NOT NULL, " +
+                                "authorization_status TEXT NOT NULL)"
+                        )
+                        db.execSQL(
+                            "INSERT INTO extra_authorizations(authorization_id, package_name, cycle_id, daily_sequence, " +
+                                "granted_duration_seconds, consumed_seconds, remaining_seconds, granted_at_ms, " +
+                                "authorization_status) VALUES(1, 'legacy.package', '2026-12-28', 1, 300, 45, 255, 123456, 'ACTIVE')"
+                        )
+                    }
+                    override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
         try {
-            raw.execSQL(
-                "CREATE TABLE extra_authorizations (" +
-                    "authorization_id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
-                    "package_name TEXT NOT NULL, cycle_id TEXT NOT NULL, daily_sequence INTEGER NOT NULL, " +
-                    "granted_duration_seconds INTEGER NOT NULL, consumed_seconds INTEGER NOT NULL, " +
-                    "remaining_seconds INTEGER NOT NULL, granted_at_ms INTEGER NOT NULL, " +
-                    "authorization_status TEXT NOT NULL)"
-            )
-            raw.execSQL(
-                "INSERT INTO extra_authorizations(authorization_id, package_name, cycle_id, daily_sequence, " +
-                    "granted_duration_seconds, consumed_seconds, remaining_seconds, granted_at_ms, " +
-                    "authorization_status) VALUES(1, 'legacy.package', '2026-12-28', 1, 300, 45, 255, 123456, 'ACTIVE')"
-            )
-
+            val raw = helper.writableDatabase
             TimeWiseDatabase.MIGRATION_1_2.migrate(raw)
 
-            raw.rawQuery(
+            raw.query(
                 "SELECT package_name, cycle_id, daily_sequence, granted_duration_seconds, consumed_seconds, " +
                     "remaining_seconds, granted_at_ms, authorization_status, granted_elapsed_realtime_ms, " +
                     "granted_boot_count FROM extra_authorizations WHERE authorization_id = 1",
@@ -140,7 +150,8 @@ class TimeWiseDatabaseOpenRecoveryTest {
                 assertEquals(-1L, cursor.getLong(9))
             }
         } finally {
-            raw.close()
+            helper.close()
+            context.deleteDatabase("timewise-migration-test.db")
         }
     }
 
