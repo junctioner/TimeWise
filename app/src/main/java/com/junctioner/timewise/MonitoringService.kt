@@ -12,7 +12,6 @@ import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.util.Log
-import com.junctioner.timewise.data.BootCount
 import com.junctioner.timewise.data.SessionEndReason
 import com.junctioner.timewise.data.TimeWiseDatabase
 import com.junctioner.timewise.timer.TimerCoordinator
@@ -200,77 +199,88 @@ class MonitoringService : Service() {
         } catch (_: PackageManager.NameNotFoundException) {
             outcome.packageName
         }
-        if (!store.savePending(
-                cycleId = outcome.cycleId,
-                packageName = outcome.packageName,
-                appLabel = appLabel,
-                usedSeconds = outcome.evaluation.usedSeconds,
-                limitSeconds = outcome.evaluation.activeLimitSeconds,
-                nowMs = System.currentTimeMillis()
-            )
-        ) {
-            Log.w(TAG, "unable to persist pending limit reminder")
-        }
-
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            if (!notificationPermissionWarningLogged) {
-                Log.w(TAG, "limit reached but notification permission is not granted")
-                notificationPermissionWarningLogged = true
-            }
-            return
-        }
-
-        val manager = getSystemService(NotificationManager::class.java)
-        val limitChannel = manager.getNotificationChannel(LIMIT_CHANNEL_ID)
-        if (!manager.areNotificationsEnabled() ||
-            limitChannel == null ||
-            limitChannel.importance == NotificationManager.IMPORTANCE_NONE
-        ) {
-            if (!notificationPermissionWarningLogged) {
-                Log.w(TAG, "limit reached but app or limit notification channel is disabled")
-                notificationPermissionWarningLogged = true
-            }
-            return
-        }
-        notificationPermissionWarningLogged = false
-
-        val openLimitPage = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(MainActivity.EXTRA_LIMIT_PACKAGE, outcome.packageName)
-            putExtra(MainActivity.EXTRA_LIMIT_APP_LABEL, appLabel)
-            putExtra(MainActivity.EXTRA_LIMIT_CYCLE, outcome.cycleId)
-            putExtra(MainActivity.EXTRA_LIMIT_USED_SECONDS, outcome.evaluation.usedSeconds)
-            putExtra(MainActivity.EXTRA_LIMIT_SECONDS, outcome.evaluation.activeLimitSeconds)
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            notificationId(outcome.cycleId, outcome.packageName),
-            openLimitPage,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val pendingSaved = publishReminderOnlyIfPersisted(
+            persistPending = {
+                store.savePending(
+                    cycleId = outcome.cycleId,
+                    packageName = outcome.packageName,
+                    appLabel = appLabel,
+                    usedSeconds = outcome.evaluation.usedSeconds,
+                    limitSeconds = outcome.evaluation.activeLimitSeconds,
+                    nowMs = System.currentTimeMillis()
+                )
+            },
+            publish = { publishLimitNotification(outcome, appLabel, store) }
         )
-        val notification = Notification.Builder(this, LIMIT_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
-            .setContentTitle(getString(R.string.limit_reached_notification_title))
-            .setContentText(getString(R.string.limit_reached_notification_text, appLabel))
-            .setContentIntent(pendingIntent)
-            .setAutoCancel(true)
-            .setCategory(Notification.CATEGORY_REMINDER)
-            .setOnlyAlertOnce(false)
-            .build()
-
-        try {
-            manager.notify(notificationId(outcome.cycleId, outcome.packageName), notification)
-            // Persist only after notify succeeds. If Android rejects the post,
-            // the next successful sample can retry instead of losing the alert.
-            if (!store.markReachedNotified(outcome.cycleId, outcome.packageName)) {
-                Log.w(TAG, "limit notification posted but episode latch could not be persisted")
-            }
-        } catch (security: SecurityException) {
-            Log.w(TAG, "unable to post limit notification", security)
+        if (!pendingSaved) {
+            Log.w(TAG, "unable to persist pending limit reminder; skipping notification and reached latch")
         }
+    }
+
+    private fun publishLimitNotification(
+        outcome: LimitOutcome,
+        appLabel: String,
+        store: LimitNotificationStore
+    ) {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                if (!notificationPermissionWarningLogged) {
+                    Log.w(TAG, "limit reached but notification permission is not granted")
+                    notificationPermissionWarningLogged = true
+                }
+                return
+            }
+    
+            val manager = getSystemService(NotificationManager::class.java)
+            val limitChannel = manager.getNotificationChannel(LIMIT_CHANNEL_ID)
+            if (!manager.areNotificationsEnabled() ||
+                limitChannel == null ||
+                limitChannel.importance == NotificationManager.IMPORTANCE_NONE
+            ) {
+                if (!notificationPermissionWarningLogged) {
+                    Log.w(TAG, "limit reached but app or limit notification channel is disabled")
+                    notificationPermissionWarningLogged = true
+                }
+                return
+            }
+            notificationPermissionWarningLogged = false
+    
+            val openLimitPage = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(MainActivity.EXTRA_LIMIT_PACKAGE, outcome.packageName)
+                putExtra(MainActivity.EXTRA_LIMIT_APP_LABEL, appLabel)
+                putExtra(MainActivity.EXTRA_LIMIT_CYCLE, outcome.cycleId)
+                putExtra(MainActivity.EXTRA_LIMIT_USED_SECONDS, outcome.evaluation.usedSeconds)
+                putExtra(MainActivity.EXTRA_LIMIT_SECONDS, outcome.evaluation.activeLimitSeconds)
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                this,
+                notificationId(outcome.cycleId, outcome.packageName),
+                openLimitPage,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notification = Notification.Builder(this, LIMIT_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setContentTitle(getString(R.string.limit_reached_notification_title))
+                .setContentText(getString(R.string.limit_reached_notification_text, appLabel))
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .setCategory(Notification.CATEGORY_REMINDER)
+                .setOnlyAlertOnce(false)
+                .build()
+    
+            try {
+                manager.notify(notificationId(outcome.cycleId, outcome.packageName), notification)
+                // Persist only after notify succeeds. If Android rejects the post,
+                // the next successful sample can retry instead of losing the alert.
+                if (!store.markReachedNotified(outcome.cycleId, outcome.packageName)) {
+                    Log.w(TAG, "limit notification posted but episode latch could not be persisted")
+                }
+            } catch (security: SecurityException) {
+                Log.w(TAG, "unable to post limit notification", security)
+            }
     }
 
     private fun notificationId(cycleId: String, packageName: String): Int =
@@ -325,4 +335,18 @@ class MonitoringService : Service() {
         /** Four missed sample cycles; safely above transient scheduler jitter. */
         const val SAMPLING_STALL_THRESHOLD_MILLIS = 8_000L
     }
+}
+
+/**
+ * A system reminder must never be published unless its recoverable in-app
+ * pending record was committed successfully. Keeping this decision isolated
+ * makes the persistence-failure path directly testable.
+ */
+internal fun publishReminderOnlyIfPersisted(
+    persistPending: () -> Boolean,
+    publish: () -> Unit
+): Boolean {
+    if (!persistPending()) return false
+    publish()
+    return true
 }
