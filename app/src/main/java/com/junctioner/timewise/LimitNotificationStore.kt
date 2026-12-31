@@ -19,6 +19,8 @@ data class PendingLimitReminder(
  * loop. Pending records remain until the user opens and acknowledges the in-app
  * reminder, so dismissing a system notification does not lose the information.
  */
+internal fun clearExtensionReminderState(clear: () -> Boolean): Boolean = clear()
+
 class LimitNotificationStore(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences(
         PREFERENCES_NAME,
