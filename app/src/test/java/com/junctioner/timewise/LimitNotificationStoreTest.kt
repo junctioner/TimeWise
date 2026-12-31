@@ -120,6 +120,32 @@ class LimitNotificationStoreTest {
     }
 
     @Test
+    fun extensionReminderCleanupFailureIsReportedWithoutUndoingGrant() {
+        var cleanupAttempts = 0
+
+        val cleared = clearExtensionReminderState {
+            cleanupAttempts += 1
+            false
+        }
+
+        assertFalse(cleared)
+        assertEquals(1, cleanupAttempts)
+    }
+
+    @Test
+    fun extensionReminderCleanupSuccessIsReported() {
+        var cleanupAttempts = 0
+
+        val cleared = clearExtensionReminderState {
+            cleanupAttempts += 1
+            true
+        }
+
+        assertTrue(cleared)
+        assertEquals(1, cleanupAttempts)
+    }
+
+    @Test
     fun previousCyclePendingReminderIsNotRestored() {
         store.savePending("2026-12-29", "old.package", "Old", 1900L, 1800L, 1000L)
         store.savePending("2026-12-30", "today.package", "Today", 1900L, 1800L, 2000L)
