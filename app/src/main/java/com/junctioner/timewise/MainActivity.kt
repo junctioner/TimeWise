@@ -181,6 +181,7 @@ private fun LimitReachedScreen(
     var availabilityLoadFailed by remember { mutableStateOf(false) }
     var extensionMessage by remember { mutableStateOf<String?>(null) }
     var extensionGranted by remember { mutableStateOf(false) }
+    var extensionCleanupFailed by remember { mutableStateOf(false) }
 
     DisposableEffect(database) {
         onDispose { database.close() }
@@ -235,18 +236,29 @@ private fun LimitReachedScreen(
                         nowMs = nowMs,
                         grantBootCount = grantBootCount
                     )
-                    LimitNotificationStore(context)
-                        .clearForExtension(prompt.cycleId, prompt.packageName)
-                    ManagedAppLimitRepository.extensionAvailability(
-                        database = database,
-                        packageName = prompt.packageName,
-                        cycleId = prompt.cycleId
+                    val reminderStateCleared = clearExtensionReminderState {
+                        LimitNotificationStore(context)
+                            .clearForExtension(prompt.cycleId, prompt.packageName)
+                    }
+                    Pair(
+                        ManagedAppLimitRepository.extensionAvailability(
+                            database = database,
+                            packageName = prompt.packageName,
+                            cycleId = prompt.cycleId
+                        ),
+                        reminderStateCleared
                     )
                 }
-                availability = updatedAvailability
+                availability = updatedAvailability.first
                 extensionGranted = true
-                extensionMessage = "已授权延长 " + (durationSeconds / 60L) +
-                    " 分钟。只在该应用处于有效前台时消耗。"
+                extensionCleanupFailed = !updatedAvailability.second
+                extensionMessage = if (updatedAvailability.second) {
+                    "已授权延长 " + (durationSeconds / 60L) +
+                        " 分钟。只在该应用处于有效前台时消耗。"
+                } else {
+                    "延长 " + (durationSeconds / 60L) +
+                        " 分钟已成功授权，但旧提醒状态清理失败。请重试清理；不要再次申请延长。"
+                }
             } catch (t: Throwable) {
                 val detail = t.message.orEmpty()
                 extensionMessage = if (detail.contains("daily limit must be reached", ignoreCase = true)) {
@@ -257,6 +269,21 @@ private fun LimitReachedScreen(
                 refreshAvailability()
             } finally {
                 extensionBusy = false
+            }
+        }
+    }
+
+    fun retryExtensionReminderCleanup() {
+        scope.launch {
+            val cleared = withContext(Dispatchers.IO) {
+                LimitNotificationStore(context)
+                    .clearForExtension(prompt.cycleId, prompt.packageName)
+            }
+            extensionCleanupFailed = !cleared
+            extensionMessage = if (cleared) {
+                "旧提醒状态已成功清理。延长授权仍有效。"
+            } else {
+                "提醒状态仍未清理成功。请稍后重试；不要再次申请延长。"
             }
         }
     }
@@ -341,6 +368,14 @@ private fun LimitReachedScreen(
             Text(it, style = MaterialTheme.typography.bodySmall)
         }
         Spacer(Modifier.height(16.dp))
+        if (extensionCleanupFailed) {
+            OutlinedButton(
+                enabled = !extensionBusy,
+                onClick = { retryExtensionReminderCleanup() }
+            ) {
+                Text("重试清理旧提醒状态")
+            }
+        }
         if (extensionGranted) {
             Button(onClick = { returnToTargetApp() }) {
                 Text("返回应用继续使用")
