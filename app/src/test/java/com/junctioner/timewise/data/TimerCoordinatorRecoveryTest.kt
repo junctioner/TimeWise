@@ -403,6 +403,85 @@ class TimerCoordinatorRecoveryTest {
         }
     }
     @Test
+    fun switchingAwayAfterCrossingLimitPublishesClosedSessionOutcomeExactlyOnce(): Unit {
+        runBlocking {
+            val database = TimeWiseDatabase.build(context)
+            try {
+                val zone = ZoneId.systemDefault()
+                var wallNow = LocalDate.now().atTime(12, 0).atZone(zone)
+                    .toInstant().toEpochMilli()
+                var elapsedNow = 30_000L
+                val cycleId = CycleKeys.boundaryOf(wallNow).cycleId
+                val packageName = "limit-crossed.package"
+                database.managedAppDao().upsert(
+                    ManagedAppEntity(
+                        packageName = packageName,
+                        appLabel = "Limit crossed",
+                        addedAtMs = wallNow,
+                        effectiveFromDate = cycleId
+                    )
+                )
+                database.limitRuleDao().upsert(
+                    LimitRuleEntity(
+                        packageName = packageName,
+                        activeLimitSeconds = 60L,
+                        createdAtMs = wallNow,
+                        updatedAtMs = wallNow
+                    )
+                )
+                val clock = object : TimerClock {
+                    override fun elapsedRealtimeMs(): Long = elapsedNow
+                    override fun wallClockMs(): Long = wallNow
+                }
+                val coordinator = TimerCoordinator(database, clock)
+                coordinator.onForegroundState(
+                    ForegroundState(packageName, "ACTIVITY_RESUMED", wallNow)
+                )
+
+                // The target app crosses its limit between samples, then the next
+                // successful sample confirms that an unmanaged app is foreground.
+                elapsedNow += 61_000L
+                wallNow += 61_000L
+                val outcomes = coordinator.onForegroundStateOutcomes(
+                    ForegroundState("unmanaged.package", "ACTIVITY_RESUMED", wallNow)
+                )
+
+                assertEquals(1, outcomes.size)
+                assertEquals(packageName, outcomes.single().packageName)
+                assertEquals(cycleId, outcomes.single().cycleId)
+                assertEquals(61L, outcomes.single().evaluation.usedSeconds)
+                assertEquals(OverLimitStatus.LIMIT_REACHED, outcomes.single().evaluation.status)
+
+                val closed = database.usageSessionDao()
+                    .listForCycleAndPackage(cycleId, packageName).single()
+                assertEquals(SessionEndStatus.VALID, closed.endStatus)
+                assertEquals(61L, MonotonicBasis.decode(closed.monotonicBasis).elapsedSeconds)
+                val statistic = database.dailyStatisticDao().get(cycleId, packageName)
+                assertNotNull(statistic)
+                assertEquals(61L, statistic?.totalEffectiveSeconds)
+                assertEquals(OverLimitStatus.LIMIT_REACHED, statistic?.overLimitStatus)
+
+                // The closed session is reported once; later samples of the
+                // unmanaged app cannot re-emit or re-settle the same outcome.
+                elapsedNow += 2_000L
+                wallNow += 2_000L
+                assertEquals(
+                    emptyList<Any>(),
+                    coordinator.onForegroundStateOutcomes(
+                        ForegroundState("unmanaged.package", "ACTIVITY_RESUMED", wallNow)
+                    )
+                )
+                assertEquals(
+                    61L,
+                    database.dailyStatisticDao().get(cycleId, packageName)?.totalEffectiveSeconds
+                )
+            } finally {
+                database.close()
+            }
+        }
+    }
+
+    @Test
     fun activeSessionProjectionReachesLimitWithoutPersistingOrWaitingForAppSwitch(): Unit {
         runBlocking {
             val database = TimeWiseDatabase.build(context)
