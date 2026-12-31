@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.util.Log
+import com.junctioner.timewise.data.BootCount
 import com.junctioner.timewise.data.SessionEndReason
 import com.junctioner.timewise.data.TimeWiseDatabase
 import com.junctioner.timewise.timer.TimerCoordinator
@@ -40,7 +41,7 @@ class MonitoringService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val database by lazy { TimeWiseDatabase.build(this) }
-    private val coordinator by lazy { TimerCoordinator(database) }
+    private val coordinator by lazy { TimerCoordinator(database, bootCountProvider = { BootCount.current(this) }) }
     private val probe by lazy { UsageStatsProbe(this) }
     private var permissionLost = false
     private var lastSuccessfulSampleElapsedMs: Long? = null

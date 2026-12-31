@@ -40,5 +40,6 @@ sealed class TimerDecision {
 /** 当前活动会话基于单调时钟的只读使用量快照，不代表已持久化结算。 */
 data class ActiveUsageSnapshot(
     val segment: ActiveSegment,
-    val elapsedSeconds: Long
+    val elapsedSeconds: Long,
+    val currentElapsedMs: Long
 )

@@ -19,6 +19,8 @@ data class PendingLimitReminder(
  * loop. Pending records remain until the user opens and acknowledges the in-app
  * reminder, so dismissing a system notification does not lose the information.
  */
+internal fun clearExtensionReminderState(clear: () -> Boolean): Boolean = clear()
+
 class LimitNotificationStore(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences(
         PREFERENCES_NAME,
@@ -99,6 +101,18 @@ class LimitNotificationStore(context: Context) {
     @Synchronized
     fun clearPending(cycleId: String, packageName: String): Boolean =
         preferences.edit().remove(pendingKey(cycleId, packageName)).commit()
+
+    /**
+     * Called only after an extension grant has been committed successfully.
+     * Remove the pending reminder and reached latch in one preferences commit,
+     * so the next projected limit episode can notify normally.
+     */
+    @Synchronized
+    fun clearForExtension(cycleId: String, packageName: String): Boolean =
+        preferences.edit()
+            .remove(pendingKey(cycleId, packageName))
+            .remove(reachedKey(cycleId, packageName))
+            .commit()
 
     private fun reachedKey(cycleId: String, packageName: String): String =
         "reached:$cycleId:$packageName"

@@ -119,11 +119,11 @@ class LimitManagerTest {
 
     @Test
     fun extensionConsumesOnlyValidForegroundBeyondNormalLimit() = runBlocking {
-        manager.transact { manager.applyValidUsageInTransaction(close(60L)) }
-        manager.grantExtension(pkg, 300L, cycle, 2_000L)
-        assertEquals(OverLimitStatus.WITHIN_LIMIT, manager.evaluate(pkg, cycle)?.status)
+        manager.transact { manager.applyValidUsageInTransaction(close(100L)) }
+        manager.grantExtension(pkg, 300L, cycle, 2_000L, effectiveUsedSeconds = 100L)
+        assertEquals(OverLimitStatus.EXTENDED, manager.evaluate(pkg, cycle)?.status)
 
-        manager.transact { manager.applyValidUsageInTransaction(close(60L)) }
+        manager.transact { manager.applyValidUsageInTransaction(close(20L)) }
         val evaluation = manager.evaluate(pkg, cycle)!!
         assertEquals(120L, evaluation.usedSeconds)
         assertEquals(OverLimitStatus.EXTENDED, evaluation.status)
@@ -136,7 +136,7 @@ class LimitManagerTest {
     @Test
     fun extensionIsPausedWhenUsageIsInterrupted() = runBlocking {
         manager.transact { manager.applyValidUsageInTransaction(close(100L)) }
-        manager.grantExtension(pkg, 300L, cycle, 2_000L)
+        manager.grantExtension(pkg, 300L, cycle, 2_000L, effectiveUsedSeconds = 100L)
         // INVALID 中断区间不结算、不消耗授权
         manager.transact {
             manager.applyValidUsageInTransaction(
@@ -152,20 +152,20 @@ class LimitManagerTest {
     fun onlyFiveOrTenMinutesAllowedAndAtMostTwoPerCycle() = runBlocking {
         var rejectedInvalidDuration = false
         try {
-            manager.grantExtension(pkg, 60L, cycle, 2_000L)
+            manager.grantExtension(pkg, 60L, cycle, 2_000L, effectiveUsedSeconds = 100L)
         } catch (_: IllegalArgumentException) {
             rejectedInvalidDuration = true
         }
         assertTrue(rejectedInvalidDuration)
 
-        val first = manager.grantExtension(pkg, 300L, cycle, 2_000L)
-        val second = manager.grantExtension(pkg, 600L, cycle, 3_000L)
+        val first = manager.grantExtension(pkg, 300L, cycle, 2_000L, effectiveUsedSeconds = 100L)
+        val second = manager.grantExtension(pkg, 600L, cycle, 3_000L, effectiveUsedSeconds = 100L)
         assertEquals(1, first.dailySequence)
         assertEquals(2, second.dailySequence)
 
         var rejectedThird = false
         try {
-            manager.grantExtension(pkg, 300L, cycle, 4_000L)
+            manager.grantExtension(pkg, 300L, cycle, 4_000L, effectiveUsedSeconds = 100L)
         } catch (_: IllegalArgumentException) {
             rejectedThird = true
         }
@@ -177,7 +177,7 @@ class LimitManagerTest {
     @Test
     fun extensionStateRecoversFromPersistentDaoAfterRestart() = runBlocking {
         manager.transact { manager.applyValidUsageInTransaction(close(100L)) }
-        manager.grantExtension(pkg, 300L, cycle, 2_000L)
+        manager.grantExtension(pkg, 300L, cycle, 2_000L, effectiveUsedSeconds = 100L)
         manager.transact { manager.applyValidUsageInTransaction(close(45L)) }
 
         val restarted = LimitManager(
@@ -198,7 +198,7 @@ class LimitManagerTest {
         )
         limitRuleDao.upsert(pending)
         manager.transact { manager.applyValidUsageInTransaction(close(120L)) }
-        manager.grantExtension(pkg, 300L, cycle, 2_000L)
+        manager.grantExtension(pkg, 300L, cycle, 2_000L, effectiveUsedSeconds = 100L)
         manager.transact { manager.applyValidUsageInTransaction(close(50L)) }
         assertEquals(250L, manager.evaluate(pkg, cycle)?.remainingExtensionSeconds)
 
@@ -218,7 +218,7 @@ class LimitManagerTest {
         manager.transact { manager.applyValidUsageInTransaction(close(150L)) }
         assertEquals(OverLimitStatus.LIMIT_REACHED, manager.evaluate(pkg, cycle)?.status)
 
-        manager.grantExtension(pkg, 300L, cycle, 2_000L)
+        manager.grantExtension(pkg, 300L, cycle, 2_000L, effectiveUsedSeconds = 100L)
         val evaluation = manager.evaluate(pkg, cycle)!!
         assertEquals(OverLimitStatus.EXTENDED, evaluation.status)
         assertEquals(0L, evaluation.consumedExtensionSeconds)
@@ -226,4 +226,197 @@ class LimitManagerTest {
         manager.transact { manager.applyValidUsageInTransaction(close(10L)) }
         assertEquals(10L, manager.evaluate(pkg, cycle)?.consumedExtensionSeconds)
     }
+    @Test
+    fun grantDuringActiveSessionConsumesOnlyTimeAfterGrantBaseline() = runBlocking {
+        val startElapsed = 10_000L
+        val endElapsed = 160_000L
+        manager.grantExtension(
+            packageName = pkg,
+            durationSeconds = 300L,
+            cycleId = cycle,
+            nowMs = 130_000L,
+            grantElapsedRealtimeMs = 130_000L,
+            grantBootCount = 7L,
+            effectiveUsedSeconds = 100L
+        )
+        val projected = manager.evaluateProjectedUsage(
+            packageName = pkg,
+            cycleId = cycle,
+            additionalSeconds = 150L,
+            sessionStartElapsedMs = startElapsed,
+            sessionEndElapsedMs = endElapsed,
+            accumulatedSeconds = 0L,
+            currentBootCount = 7L
+        )!!.evaluation
+        assertEquals(30L, projected.consumedExtensionSeconds)
+        assertEquals(270L, projected.remainingExtensionSeconds)
+
+        val activeClose = SessionClose(
+            segment = ActiveSegment(pkg, cycle, 1L, startElapsed),
+            endWallMs = 151_000L,
+            endElapsedMs = endElapsed,
+            reason = SessionEndReason.APP_SWITCH,
+            status = SessionEndStatus.VALID,
+            elapsedSeconds = 150L,
+            cycleStartMs = 0L,
+            cycleEndMs = 86_400_000L
+        )
+        manager.transact {
+            manager.applyValidUsageInTransaction(activeClose, currentBootCount = 7L)
+        }
+        val settled = manager.evaluate(pkg, cycle)!!
+        assertEquals(30L, settled.consumedExtensionSeconds)
+        assertEquals(270L, settled.remainingExtensionSeconds)
+    }
+
+    @Test
+    fun authorizationFromPreviousBootIsEligibleFromNewSessionStart() = runBlocking {
+        manager.grantExtension(
+            packageName = pkg,
+            durationSeconds = 300L,
+            cycleId = cycle,
+            nowMs = 1_000L,
+            grantElapsedRealtimeMs = 500_000L,
+            grantBootCount = 6L,
+            effectiveUsedSeconds = 100L
+        )
+        val activeClose = SessionClose(
+            segment = ActiveSegment(pkg, cycle, 1L, 10_000L),
+            endWallMs = 151_000L,
+            endElapsedMs = 160_000L,
+            reason = SessionEndReason.APP_SWITCH,
+            status = SessionEndStatus.VALID,
+            elapsedSeconds = 150L,
+            cycleStartMs = 0L,
+            cycleEndMs = 86_400_000L
+        )
+        manager.transact {
+            manager.applyValidUsageInTransaction(activeClose, currentBootCount = 7L)
+        }
+        // The first 100 seconds fill the normal limit; the remaining 50 seconds
+        // belong to the authorization because its old-boot baseline predates
+        // this newly confirmed session.
+        assertEquals(50L, manager.evaluate(pkg, cycle)?.consumedExtensionSeconds)
+    }
+
+    @Test
+    fun unknownBootIdentityNeverBackdatesAnExtensionGrant() = runBlocking {
+        manager.grantExtension(
+            packageName = pkg,
+            durationSeconds = 300L,
+            cycleId = cycle,
+            nowMs = 120_000L,
+            grantElapsedRealtimeMs = 120_000L,
+            grantBootCount = -1L,
+            effectiveUsedSeconds = 100L
+        )
+        val activeClose = SessionClose(
+            segment = ActiveSegment(pkg, cycle, 1L, 10_000L),
+            endWallMs = 151_000L,
+            endElapsedMs = 160_000L,
+            reason = SessionEndReason.APP_SWITCH,
+            status = SessionEndStatus.VALID,
+            elapsedSeconds = 150L,
+            cycleStartMs = 0L,
+            cycleEndMs = 86_400_000L
+        )
+        manager.transact {
+            manager.applyValidUsageInTransaction(activeClose, currentBootCount = -1L)
+        }
+        assertEquals(0L, manager.evaluate(pkg, cycle)?.consumedExtensionSeconds)
+        assertEquals(300L, manager.evaluate(pkg, cycle)?.remainingExtensionSeconds)
+    }
+
+    @Test
+    fun unknownGrantBootIdentityWithKnownCurrentBootDoesNotBackdateConsumption() = runBlocking {
+        manager.grantExtension(
+            packageName = pkg,
+            durationSeconds = 300L,
+            cycleId = cycle,
+            nowMs = 120_000L,
+            grantElapsedRealtimeMs = 120_000L,
+            grantBootCount = -1L,
+            effectiveUsedSeconds = 100L
+        )
+        val activeClose = SessionClose(
+            segment = ActiveSegment(pkg, cycle, 1L, 10_000L),
+            endWallMs = 151_000L,
+            endElapsedMs = 160_000L,
+            reason = SessionEndReason.APP_SWITCH,
+            status = SessionEndStatus.VALID,
+            elapsedSeconds = 150L,
+            cycleStartMs = 0L,
+            cycleEndMs = 86_400_000L
+        )
+        manager.transact {
+            manager.applyValidUsageInTransaction(activeClose, currentBootCount = 7L)
+        }
+        assertEquals(0L, manager.evaluate(pkg, cycle)?.consumedExtensionSeconds)
+        assertEquals(300L, manager.evaluate(pkg, cycle)?.remainingExtensionSeconds)
+    }
+
+    @Test
+    fun sequentialGrantsDoNotConsumeBeforeEachGrantOrDoubleCountElapsedTime() = runBlocking {
+        authDao.insert(
+            ExtraAuthorizationEntity(
+                packageName = pkg,
+                cycleId = cycle,
+                dailySequence = 1,
+                grantedDurationSeconds = 300L,
+                consumedSeconds = 280L,
+                remainingSeconds = 20L,
+                grantedAtMs = 110_000L,
+                grantedElapsedRealtimeMs = 110_000L,
+                grantedBootCount = 7L
+            )
+        )
+        manager.grantExtension(
+            packageName = pkg,
+            durationSeconds = 300L,
+            cycleId = cycle,
+            nowMs = 150_000L,
+            grantElapsedRealtimeMs = 150_000L,
+            grantBootCount = 7L,
+            effectiveUsedSeconds = 100L
+        )
+        val activeClose = SessionClose(
+            segment = ActiveSegment(pkg, cycle, 1L, 10_000L),
+            endWallMs = 191_000L,
+            endElapsedMs = 200_000L,
+            reason = SessionEndReason.APP_SWITCH,
+            status = SessionEndStatus.VALID,
+            elapsedSeconds = 190L,
+            cycleStartMs = 0L,
+            cycleEndMs = 86_400_000L
+        )
+        manager.transact {
+            manager.applyValidUsageInTransaction(activeClose, currentBootCount = 7L)
+        }
+
+        val evaluation = manager.evaluate(pkg, cycle)!!
+        val authorizations = authDao.listForCycleAndPackage(cycle, pkg)
+        assertEquals(300L, authorizations[0].consumedSeconds)
+        assertEquals(50L, authorizations[1].consumedSeconds)
+        assertEquals(350L, evaluation.consumedExtensionSeconds)
+        assertEquals(250L, evaluation.remainingExtensionSeconds)
+    }
+
+    @Test
+    fun extensionGrantIsRejectedBeforeEffectiveDailyLimitIsReached() = runBlocking {
+        var rejected = false
+        try {
+            manager.grantExtension(
+                packageName = pkg,
+                durationSeconds = 300L,
+                cycleId = cycle,
+                nowMs = 2_000L,
+                effectiveUsedSeconds = 99L
+            )
+        } catch (_: IllegalArgumentException) {
+            rejected = true
+        }
+        assertTrue(rejected)
+        assertEquals(0, manager.evaluate(pkg, cycle)?.extensionCount)
+    }
+
 }

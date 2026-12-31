@@ -113,6 +113,74 @@ object LimitRules {
     }
 
     /**
+     * Allocate extension consumption only to elapsed time after both the normal
+     * limit was reached and each authorization's monotonic grant timestamp.
+     *
+     * The cursor makes grants sequential: later authorizations cannot consume
+     * the same elapsed interval as an earlier authorization. A legacy -1 grant
+     * baseline is treated as predating this session; migration leaves old rows
+     * at -1 and process recovery invalidates any session that crossed the upgrade.
+     */
+    fun allocateSessionExtensionConsumption(
+        authorizations: List<ExtraAuthorizationEntity>,
+        sessionStartElapsedMs: Long,
+        sessionEndElapsedMs: Long,
+        overageStartElapsedMs: Long,
+        currentBootCount: Long
+    ): ExtensionConsumption {
+        if (sessionEndElapsedMs <= sessionStartElapsedMs) {
+            return ExtensionConsumption(emptyList(), 0L)
+        }
+        var cursorElapsedMs = maxOf(sessionStartElapsedMs, overageStartElapsedMs)
+        var totalConsumed = 0L
+        val updated = mutableListOf<ExtraAuthorizationEntity>()
+
+        for (authorization in authorizations.sortedBy { it.dailySequence }) {
+            if (cursorElapsedMs >= sessionEndElapsedMs) break
+            if (authorization.authorizationStatus != AuthorizationStatus.ACTIVE ||
+                authorization.remainingSeconds <= 0L
+            ) continue
+
+            val grantElapsedMs = when {
+                // Legacy grants have no monotonic baseline; process recovery makes
+                // any session spanning the migration INVALID, so a new confirmed
+                // session may treat the legacy grant as already available.
+                authorization.grantedElapsedRealtimeMs < 0L -> sessionStartElapsedMs
+                // A timestamp without a trustworthy boot identity cannot be
+                // compared with this session's elapsedRealtime clock. Fail closed.
+                currentBootCount < 0L || authorization.grantedBootCount < 0L ->
+                    sessionEndElapsedMs
+                authorization.grantedBootCount == currentBootCount ->
+                    authorization.grantedElapsedRealtimeMs
+                else -> sessionStartElapsedMs // known grant from a previous device boot
+            }
+            val eligibleStartMs = maxOf(cursorElapsedMs, sessionStartElapsedMs, grantElapsedMs)
+            if (eligibleStartMs >= sessionEndElapsedMs) {
+                cursorElapsedMs = eligibleStartMs
+                continue
+            }
+
+            val eligibleSeconds = (sessionEndElapsedMs - eligibleStartMs) / 1_000L
+            val consumed = minOf(eligibleSeconds, authorization.remainingSeconds)
+            if (consumed <= 0L) continue
+
+            val remaining = authorization.remainingSeconds - consumed
+            updated += authorization.copy(
+                consumedSeconds = authorization.consumedSeconds + consumed,
+                remainingSeconds = remaining,
+                authorizationStatus = if (remaining == 0L) {
+                    AuthorizationStatus.EXHAUSTED
+                } else {
+                    AuthorizationStatus.ACTIVE
+                }
+            )
+            totalConsumed += consumed
+            cursorElapsedMs = eligibleStartMs + consumed * 1_000L
+        }
+        return ExtensionConsumption(updated, totalConsumed)
+    }
+
+    /**
      * 评估应用在当前周期的限额状态。
      * 正常额度用尽后，若存在仍有剩余的 ACTIVE 授权则为 EXTENDED，否则为 LIMIT_REACHED。
      */

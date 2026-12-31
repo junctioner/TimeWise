@@ -1,6 +1,7 @@
 package com.junctioner.timewise
 
 import android.content.Context
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -89,6 +90,60 @@ class LimitNotificationStoreTest {
         assertTrue(store.latestPending()?.packageName == "second.package")
         store.clearPending("2026-12-30", "first.package")
         assertTrue(store.latestPending()?.packageName == "second.package")
+    }
+
+    @Test
+    fun successfulExtensionClearsPendingReminderAndReachedLatchTogether() {
+        store.savePending(
+            cycleId = "2026-12-30",
+            packageName = "sample.package",
+            appLabel = "Sample",
+            usedSeconds = 1800L,
+            limitSeconds = 1800L,
+            nowMs = 1000L
+        )
+        store.markReachedNotified("2026-12-30", "sample.package")
+        store.savePending(
+            cycleId = "2026-12-30",
+            packageName = "other.package",
+            appLabel = "Other",
+            usedSeconds = 1800L,
+            limitSeconds = 1800L,
+            nowMs = 2000L
+        )
+        store.markReachedNotified("2026-12-30", "other.package")
+
+        assertTrue(store.clearForExtension("2026-12-30", "sample.package"))
+
+        assertTrue(store.latestPending()?.packageName == "other.package")
+        assertTrue(store.shouldNotify("2026-12-30", "sample.package"))
+        assertFalse(store.shouldNotify("2026-12-30", "other.package"))
+    }
+
+    @Test
+    fun extensionReminderCleanupFailureIsReportedWithoutUndoingGrant() {
+        var cleanupAttempts = 0
+
+        val cleared = clearExtensionReminderState {
+            cleanupAttempts += 1
+            false
+        }
+
+        assertFalse(cleared)
+        assertEquals(1, cleanupAttempts)
+    }
+
+    @Test
+    fun extensionReminderCleanupSuccessIsReported() {
+        var cleanupAttempts = 0
+
+        val cleared = clearExtensionReminderState {
+            cleanupAttempts += 1
+            true
+        }
+
+        assertTrue(cleared)
+        assertEquals(1, cleanupAttempts)
     }
 
     @Test

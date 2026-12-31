@@ -44,7 +44,10 @@ class LimitManager(
      * 结算一段有效前台使用：先填正常额度，超出部分按序从 ACTIVE 授权扣除；
      * 同步更新每日统计的超时状态与延长汇总。调用方须在事务中。
      */
-    suspend fun applyValidUsageInTransaction(close: SessionClose): LimitEvaluation {
+    suspend fun applyValidUsageInTransaction(
+        close: SessionClose,
+        currentBootCount: Long = -1L
+    ): LimitEvaluation {
         if (close.status != SessionEndStatus.VALID) {
             return evaluate(close.segment.packageName, close.segment.cycleId)
                 ?: LimitRules.evaluate(0L, activeLimitInTransaction(close.segment.packageName), emptyList())
@@ -57,10 +60,20 @@ class LimitManager(
         val usedBefore = existing?.totalEffectiveSeconds ?: 0L
         val delta = close.elapsedSeconds.coerceAtLeast(0L)
 
-        val normalCredits = minOf(delta, (appliedLimit - usedBefore).coerceAtLeast(0L))
-        val extensionDelta = delta - normalCredits
         val authorizations = extraAuthorizationDao.listForCycleAndPackage(cycleId, packageName)
-        val consumption = LimitRules.allocateExtensionConsumption(authorizations, extensionDelta)
+        val overageStartElapsedMs = overageStartElapsedMs(
+            sessionStartElapsedMs = close.segment.startElapsedMs,
+            accumulatedSeconds = close.segment.accumulatedSeconds,
+            usedBefore = usedBefore,
+            activeLimitSeconds = appliedLimit
+        )
+        val consumption = LimitRules.allocateSessionExtensionConsumption(
+            authorizations = authorizations,
+            sessionStartElapsedMs = close.segment.startElapsedMs,
+            sessionEndElapsedMs = close.endElapsedMs,
+            overageStartElapsedMs = overageStartElapsedMs,
+            currentBootCount = currentBootCount
+        )
         consumption.updated.forEach { extraAuthorizationDao.update(it) }
 
         val bySequence = consumption.updated.associateBy { it.dailySequence }
@@ -89,7 +102,11 @@ class LimitManager(
     suspend fun evaluateProjectedUsage(
         packageName: String,
         cycleId: String,
-        additionalSeconds: Long
+        additionalSeconds: Long,
+        sessionStartElapsedMs: Long,
+        sessionEndElapsedMs: Long,
+        accumulatedSeconds: Long,
+        currentBootCount: Long
     ): LimitOutcome? {
         val app = managedAppDao.get(packageName) ?: return null
         if (app.managementStatus != ManagementStatus.ACTIVE || app.effectiveFromDate > cycleId) {
@@ -99,15 +116,28 @@ class LimitManager(
         val usedBefore = existing?.totalEffectiveSeconds ?: 0L
         val appliedLimit = existing?.appliedLimitSeconds ?: activeLimitInTransaction(packageName)
         val projectedUsed = usedBefore + additionalSeconds.coerceAtLeast(0L)
-        // Do not project extension consumption here: a grant may be created while
-        // the current session is already active. Without a monotonic grant baseline,
-        // applying the entire session delta would incorrectly backdate consumption.
-        // M3-D will add an explicit grant-time projection baseline.
+        // Project extension consumption only from the monotonic grant baseline;
+        // this keeps the live result consistent with final session settlement.
         val authorizations = extraAuthorizationDao.listForCycleAndPackage(cycleId, packageName)
+        val projectedAuthorizations = LimitRules.allocateSessionExtensionConsumption(
+            authorizations = authorizations,
+            sessionStartElapsedMs = sessionStartElapsedMs,
+            sessionEndElapsedMs = sessionEndElapsedMs,
+            overageStartElapsedMs = overageStartElapsedMs(
+                sessionStartElapsedMs = sessionStartElapsedMs,
+                accumulatedSeconds = accumulatedSeconds,
+                usedBefore = usedBefore,
+                activeLimitSeconds = appliedLimit
+            ),
+            currentBootCount = currentBootCount
+        ).let { consumption ->
+            val updatedBySequence = consumption.updated.associateBy { it.dailySequence }
+            authorizations.map { updatedBySequence[it.dailySequence] ?: it }
+        }
         val evaluation = LimitRules.evaluate(
             usedSeconds = projectedUsed,
             activeLimitSeconds = appliedLimit,
-            authorizations = authorizations
+            authorizations = projectedAuthorizations
         )
         return LimitOutcome(cycleId, packageName, evaluation)
     }
@@ -117,10 +147,16 @@ class LimitManager(
         packageName: String,
         durationSeconds: Long,
         cycleId: String,
-        nowMs: Long
+        nowMs: Long,
+        grantElapsedRealtimeMs: Long = -1L,
+        grantBootCount: Long = -1L,
+        effectiveUsedSeconds: Long
     ): ExtraAuthorizationEntity {
         require(LimitRules.isAllowedExtensionDuration(durationSeconds)) {
             "extension duration must be 300 or 600 seconds: $durationSeconds"
+        }
+        require(grantElapsedRealtimeMs >= -1L && grantBootCount >= -1L) {
+            "grant monotonic baseline and boot count must be non-negative or unknown (-1)"
         }
         var created: ExtraAuthorizationEntity? = null
         transact {
@@ -128,6 +164,10 @@ class LimitManager(
                 ?: throw IllegalArgumentException("not a managed app: $packageName")
             require(app.managementStatus == ManagementStatus.ACTIVE && app.effectiveFromDate <= cycleId) {
                 "managed app not effective in cycle: $packageName / $cycleId"
+            }
+            val activeLimit = activeLimitInTransaction(packageName)
+            require(effectiveUsedSeconds >= activeLimit) {
+                "daily limit must be reached before granting an extension"
             }
             val count = extraAuthorizationDao.countForCycleAndPackage(cycleId, packageName)
             require(count < LimitRules.MAX_EXTENSIONS_PER_CYCLE) {
@@ -141,6 +181,8 @@ class LimitManager(
                 consumedSeconds = 0L,
                 remainingSeconds = durationSeconds,
                 grantedAtMs = nowMs,
+                grantedElapsedRealtimeMs = grantElapsedRealtimeMs,
+                grantedBootCount = grantBootCount,
                 authorizationStatus = AuthorizationStatus.ACTIVE
             )
             val id = extraAuthorizationDao.insert(entity)
@@ -165,6 +207,27 @@ class LimitManager(
         val limit = activeLimitInTransaction(packageName)
         val authorizations = extraAuthorizationDao.listForCycleAndPackage(cycleId, packageName)
         return LimitRules.evaluate(used, limit, authorizations)
+    }
+
+    private fun overageStartElapsedMs(
+        sessionStartElapsedMs: Long,
+        accumulatedSeconds: Long,
+        usedBefore: Long,
+        activeLimitSeconds: Long
+    ): Long {
+        val remainingNormalSeconds = (
+            activeLimitSeconds - usedBefore - accumulatedSeconds
+        ).coerceAtLeast(0L)
+        val offsetMs = if (remainingNormalSeconds > Long.MAX_VALUE / 1_000L) {
+            Long.MAX_VALUE
+        } else {
+            remainingNormalSeconds * 1_000L
+        }
+        return if (Long.MAX_VALUE - sessionStartElapsedMs < offsetMs) {
+            Long.MAX_VALUE
+        } else {
+            sessionStartElapsedMs + offsetMs
+        }
     }
 
     suspend fun activeLimitInTransaction(packageName: String): Long =

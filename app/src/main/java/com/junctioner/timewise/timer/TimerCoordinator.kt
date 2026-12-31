@@ -24,7 +24,8 @@ class TimerCoordinator(
     private val clock: TimerClock = AndroidTimerClock,
     private val systemUiPolicy: SystemUiPackagePolicy = SystemUiPackagePolicy(),
     private val resetHourProvider: () -> Int = { TimeWiseSettingsFormat.DEFAULT_DAILY_RESET_HOUR },
-    private val resetMinuteProvider: () -> Int = { TimeWiseSettingsFormat.DEFAULT_DAILY_RESET_MINUTE }
+    private val resetMinuteProvider: () -> Int = { TimeWiseSettingsFormat.DEFAULT_DAILY_RESET_MINUTE },
+    private val bootCountProvider: () -> Long = { -1L }
 ) {
     private val eligibilitySnapshot = LinkedHashMap<String, String>()
     private val limitManager = LimitManager(
@@ -123,7 +124,11 @@ class TimerCoordinator(
         return limitManager.evaluateProjectedUsage(
             packageName = segment.packageName,
             cycleId = segment.cycleId,
-            additionalSeconds = snapshot.elapsedSeconds
+            additionalSeconds = snapshot.elapsedSeconds,
+            sessionStartElapsedMs = segment.startElapsedMs,
+            sessionEndElapsedMs = snapshot.currentElapsedMs,
+            accumulatedSeconds = segment.accumulatedSeconds,
+            currentBootCount = bootCountProvider()
         )
     }
 
@@ -198,7 +203,7 @@ class TimerCoordinator(
                     } else {
                         database.usageSessionDao().update(entity)
                     }
-                    val evaluation = limitManager.applyValidUsageInTransaction(close)
+                    val evaluation = limitManager.applyValidUsageInTransaction(close, bootCountProvider())
                     // INVALID gaps never create a new reminder. Also suppress an old-cycle
                     // outcome at rollover: it must not be surfaced as today's reminder.
                     if (close.status == SessionEndStatus.VALID &&

@@ -5,6 +5,7 @@ import android.os.SystemClock
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
 import androidx.room.TypeConverters
 import androidx.sqlite.db.SupportSQLiteDatabase
 
@@ -20,7 +21,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ExtraAuthorizationEntity::class,
         DailyStatisticEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 @TypeConverters(TimeWiseConverters::class)
@@ -48,6 +49,31 @@ abstract class TimeWiseDatabase : RoomDatabase() {
         private const val ACTIVE_SESSION_INDEX =
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_sessions_single_active " +
                 "ON usage_sessions((session_end_ms IS NULL)) WHERE session_end_ms IS NULL"
+
+        /**
+         * Add the same-process monotonic grant baseline without discarding local history.
+         * Existing authorizations keep an unknown (-1) boot baseline. A process-boundary
+         * restore invalidates any active session, so the next session starts after
+         * migration and treats legacy grants as predating that session.
+         */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Older builds installed the partial unique index through SCHEMA_CALLBACK.onOpen,
+                // so it is not part of the exported 1.json schema. Room's post-migration
+                // validation rejects unexpected indices; drop both legacy names here and let
+                // SCHEMA_CALLBACK.onOpen reinstall the current invariant afterwards.
+                db.execSQL("DROP INDEX IF EXISTS idx_usage_sessions_single_active")
+                db.execSQL("DROP INDEX IF EXISTS idx_usage_sessions_active")
+                db.execSQL(
+                    "ALTER TABLE extra_authorizations ADD COLUMN granted_elapsed_realtime_ms " +
+                        "INTEGER NOT NULL DEFAULT -1"
+                )
+                db.execSQL(
+                    "ALTER TABLE extra_authorizations ADD COLUMN granted_boot_count " +
+                        "INTEGER NOT NULL DEFAULT -1"
+                )
+            }
+        }
 
         private val SCHEMA_CALLBACK = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
@@ -111,6 +137,7 @@ abstract class TimeWiseDatabase : RoomDatabase() {
 
         fun build(context: Context): TimeWiseDatabase =
             Room.databaseBuilder(context.applicationContext, TimeWiseDatabase::class.java, DATABASE_NAME)
+                .addMigrations(MIGRATION_1_2)
                 .addCallback(SCHEMA_CALLBACK)
                 .build()
     }
