@@ -86,8 +86,16 @@ class TimerCoordinator(
         recoveryRequired = false
     }
 
-    /** 处理一次前台状态更新并将会话决策落库。 */
-    suspend fun onForegroundState(state: ForegroundState): LimitOutcome? {
+    /** 兼容单结果调用方；优先返回当前活动会话，其次返回刚结算会话的结果。 */
+    suspend fun onForegroundState(state: ForegroundState): LimitOutcome? =
+        onForegroundStateOutcomes(state).lastOrNull()
+
+    /**
+     * 处理一次前台状态更新，返回本次采样涉及的所有限额结果：
+     * 先包含刚关闭的同周期有效会话，再包含新活动会话的实时投影。
+     * 这样应用切换时，旧应用刚好跨过限额阈值也不会丢失提醒。
+     */
+    suspend fun onForegroundStateOutcomes(state: ForegroundState): List<LimitOutcome> {
         if (recoveryRequired) restore()
         refreshEligibility()
         val hadCycleBaseline = engine.cycleId != null
@@ -95,8 +103,12 @@ class TimerCoordinator(
         // After process/service recovery the engine has no previous cycle to compare.
         // Still apply rules due for the first confirmed cycle before opening a session.
         val initialCycleId = if (hadCycleBaseline) null else engine.cycleId
-        apply(decisions, initialCycleId)
-        return currentLimitOutcome()
+        val closedOutcomes = apply(decisions, initialCycleId)
+        val activeOutcome = currentLimitOutcome()
+        return buildList {
+            addAll(closedOutcomes)
+            if (activeOutcome != null) add(activeOutcome)
+        }
     }
 
     /**
@@ -153,9 +165,13 @@ class TimerCoordinator(
         }
     }
 
-    private suspend fun apply(decisions: List<TimerDecision>, initialCycleId: String? = null) {
-        if (decisions.isEmpty() && initialCycleId == null) return
+    private suspend fun apply(
+        decisions: List<TimerDecision>,
+        initialCycleId: String? = null
+    ): List<LimitOutcome> {
+        if (decisions.isEmpty() && initialCycleId == null) return emptyList()
         var nextActiveSessionId = activeSessionId
+        val closedOutcomes = mutableListOf<LimitOutcome>()
         try {
             database.withTransaction {
                 // Close and settle the old cycle before applying new-cycle rules.
@@ -182,7 +198,18 @@ class TimerCoordinator(
                     } else {
                         database.usageSessionDao().update(entity)
                     }
-                    limitManager.applyValidUsageInTransaction(close)
+                    val evaluation = limitManager.applyValidUsageInTransaction(close)
+                    // INVALID gaps never create a new reminder. Also suppress an old-cycle
+                    // outcome at rollover: it must not be surfaced as today's reminder.
+                    if (close.status == SessionEndStatus.VALID &&
+                        close.segment.cycleId == engine.cycleId
+                    ) {
+                        closedOutcomes += LimitOutcome(
+                            cycleId = close.segment.cycleId,
+                            packageName = close.segment.packageName,
+                            evaluation = evaluation
+                        )
+                    }
                     nextActiveSessionId = null
                 }
                 val cycleChanges = decisions.filterIsInstance<TimerDecision.CycleChanged>()
@@ -215,5 +242,6 @@ class TimerCoordinator(
             throw t
         }
         activeSessionId = nextActiveSessionId
+        return closedOutcomes
     }
 }
