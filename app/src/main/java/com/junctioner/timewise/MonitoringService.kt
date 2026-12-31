@@ -199,19 +199,16 @@ class MonitoringService : Service() {
         } catch (_: PackageManager.NameNotFoundException) {
             outcome.packageName
         }
-        val pendingSaved = publishReminderOnlyIfPersisted(
-            persistPending = {
-                store.savePending(
-                    cycleId = outcome.cycleId,
-                    packageName = outcome.packageName,
-                    appLabel = appLabel,
-                    usedSeconds = outcome.evaluation.usedSeconds,
-                    limitSeconds = outcome.evaluation.activeLimitSeconds,
-                    nowMs = System.currentTimeMillis()
-                )
-            },
-            publish = {}
-        )
+        val pendingSaved = isPendingReminderPersisted {
+            store.savePending(
+                cycleId = outcome.cycleId,
+                packageName = outcome.packageName,
+                appLabel = appLabel,
+                usedSeconds = outcome.evaluation.usedSeconds,
+                limitSeconds = outcome.evaluation.activeLimitSeconds,
+                nowMs = System.currentTimeMillis()
+            )
+        }
         if (!pendingSaved) {
             Log.w(TAG, "unable to persist pending limit reminder; skipping notification and reached latch")
             return
@@ -337,11 +334,5 @@ class MonitoringService : Service() {
  * pending record was committed successfully. Keeping this decision isolated
  * makes the persistence-failure path directly testable.
  */
-internal fun publishReminderOnlyIfPersisted(
-    persistPending: () -> Boolean,
-    publish: () -> Unit
-): Boolean {
-    if (!persistPending()) return false
-    publish()
-    return true
-}
+internal fun isPendingReminderPersisted(persistPending: () -> Boolean): Boolean =
+    persistPending()
