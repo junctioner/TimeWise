@@ -199,16 +199,22 @@ class MonitoringService : Service() {
         } catch (_: PackageManager.NameNotFoundException) {
             outcome.packageName
         }
-        if (!store.savePending(
-                cycleId = outcome.cycleId,
-                packageName = outcome.packageName,
-                appLabel = appLabel,
-                usedSeconds = outcome.evaluation.usedSeconds,
-                limitSeconds = outcome.evaluation.activeLimitSeconds,
-                nowMs = System.currentTimeMillis()
-            )
-        ) {
-            Log.w(TAG, "unable to persist pending limit reminder")
+        val pendingSaved = publishReminderOnlyIfPersisted(
+            persistPending = {
+                store.savePending(
+                    cycleId = outcome.cycleId,
+                    packageName = outcome.packageName,
+                    appLabel = appLabel,
+                    usedSeconds = outcome.evaluation.usedSeconds,
+                    limitSeconds = outcome.evaluation.activeLimitSeconds,
+                    nowMs = System.currentTimeMillis()
+                )
+            },
+            publish = {}
+        )
+        if (!pendingSaved) {
+            Log.w(TAG, "unable to persist pending limit reminder; skipping notification and reached latch")
+            return
         }
 
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -324,4 +330,18 @@ class MonitoringService : Service() {
         /** Four missed sample cycles; safely above transient scheduler jitter. */
         const val SAMPLING_STALL_THRESHOLD_MILLIS = 8_000L
     }
+}
+
+/**
+ * A system reminder must never be published unless its recoverable in-app
+ * pending record was committed successfully. Keeping this decision isolated
+ * makes the persistence-failure path directly testable.
+ */
+internal fun publishReminderOnlyIfPersisted(
+    persistPending: () -> Boolean,
+    publish: () -> Unit
+): Boolean {
+    if (!persistPending()) return false
+    publish()
+    return true
 }
