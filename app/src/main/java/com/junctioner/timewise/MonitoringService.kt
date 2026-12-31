@@ -172,8 +172,7 @@ class MonitoringService : Service() {
             nowMillis = now,
             permissionWasLost = wasLost
         )
-        val limitOutcome = coordinator.onForegroundState(state)
-        if (limitOutcome != null) publishLimitOutcome(limitOutcome)
+        coordinator.onForegroundStateOutcomes(state).forEach(::publishLimitOutcome)
         lastSuccessfulSampleElapsedMs = SystemClock.elapsedRealtime()
         lastSuccessfulSampleWallMs = System.currentTimeMillis()
         MonitorHealthStore.markSampleSuccess(this, result.packageName, result.eventType)
